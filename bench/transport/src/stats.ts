@@ -63,3 +63,18 @@ export function flattenStats(tree: StatsTree, prefix = ""): Record<string, numbe
   }
   return out;
 }
+
+/** Combine disjoint channels' counters before reducing the window. */
+export function sumStats(trees: (StatsTree | undefined)[]): StatsTree | undefined {
+  const result: StatsTree = {};
+  for (const tree of trees) {
+    for (const [key, value] of Object.entries(tree ?? {})) {
+      const old = result[key];
+      result[key] =
+        typeof value === "number"
+          ? (typeof old === "number" ? old : 0) + value
+          : (sumStats([typeof old === "object" ? old : undefined, value]) ?? {});
+    }
+  }
+  return Object.keys(result).length ? result : undefined;
+}

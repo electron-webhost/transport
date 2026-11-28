@@ -23,7 +23,7 @@ export function isRecord(value: unknown): value is Record<string, unknown> {
 }
 
 export function isSuite(value: unknown): value is Suite {
-  return typeof value === "string" && value in SUITES;
+  return typeof value === "string" && Object.hasOwn(SUITES, value);
 }
 
 export function isLinkName(value: unknown): value is LinkName {

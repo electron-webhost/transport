@@ -1,9 +1,13 @@
+import { mkdirSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { writeHeapSnapshot } from "node:v8";
+
 import { BACKLOG_SAMPLE_MS, type PeerCloseReport, type PeerConsumerStats, type PeerSample } from "./backlog.ts";
 import type { RunConfig } from "./config.ts";
 import { RateConsumer } from "./consumer.ts";
 import type { Endpoint } from "./endpoint.ts";
 import { Histogram, round } from "./histogram.ts";
-import { forceGc, type ProcessMetrics, snapshot, startMetrics } from "./metrics.ts";
+import { retainedBuffers, forceGc, type ProcessMetrics, snapshot, startMetrics } from "./metrics.ts";
 import {
   type ControlIn,
   type ControlMessage,
@@ -50,6 +54,7 @@ import { corpus } from "./workload.ts";
  * through `report`, the link's side channel, since the endpoint itself is gone.
  */
 export interface PeerStats {
+  retainedBuffers?: ReturnType<typeof retainedBuffers>["result"];
   /** Running totals since the peer started; the sender diffs barrier replies of these. */
   consumed: { bytes: number; messages: number; lastSeq: number };
   /** Payload bytes and frames consumed inside the measure window, and its actual length (ms). */
@@ -59,6 +64,7 @@ export interface PeerStats {
   metrics?: ProcessMetrics;
   /** Wall-clock time the consumer was paused inside the window (ms; pauses never overlap). */
   pausedMs: number;
+  peakPausedPayloadBytes?: number;
   /** Pauses that started inside the window. */
   pauses: number;
   /** Time to consume one frame (decode, touch, count, ack, credit), waiting excluded (ms). */
@@ -93,7 +99,10 @@ export function runPeer(
   let pausedMs = 0;
   let pauses = 0;
   let metrics = startMetrics();
-  const counters = statsWindow(() => endpoint.stats?.());
+  let rawCreditAcksSent = 0;
+  const counters = statsWindow(() =>
+    variant === "raw" ? { ...endpoint.stats?.(), rawCreditAcksSent } : endpoint.stats?.(),
+  );
   let reverse: { scheduler: Scheduler; stop: () => void } | undefined;
   const creditThreshold = Math.max(1, Math.floor(windowBytes / 4));
 
@@ -107,6 +116,8 @@ export function runPeer(
   const queue: (Uint8Array | ControlMessage)[] = [];
   const queuedAt: number[] = [];
   let paused = false;
+  let pausedPayload = 0,
+    peakPausedPayload = 0;
   let pauseStartedAt = 0;
   let nextPauseAt = slow ? performance.now() + slow.everyMs : Number.POSITIVE_INFINITY;
   let drained: Promise<void> | undefined;
@@ -135,8 +146,10 @@ export function runPeer(
   let recovery: PeerConsumerStats["recovery"];
   let recoveryAt = Number.POSITIVE_INFINITY;
   let recoveryTimer: ReturnType<typeof setTimeout> | undefined;
+  let retained: ReturnType<typeof retainedBuffers> | undefined;
   const sampleBacklog = (): void => {
     if (!rated) return;
+    retained?.sample();
     const m = process.memoryUsage();
     series.push({
       t: round(performance.now() - windowStart),
@@ -165,6 +178,7 @@ export function runPeer(
     if (variant === "raw") {
       creditSinceLast += frame.byteLength;
       if (creditSinceLast >= creditThreshold) {
+        rawCreditAcksSent++;
         post({ t: "credit", bytes: creditSinceLast });
         creditSinceLast = 0;
       }
@@ -197,6 +211,7 @@ export function runPeer(
         onControl(item);
       }
     }
+    pausedPayload = 0;
     queue.length = 0;
     queuedAt.length = 0;
     const wake = resolveDrained;
@@ -219,6 +234,8 @@ export function runPeer(
       }
       pause(now, slow.pauseMs);
     }
+    pausedPayload += frame.byteLength - HEADER_BYTES;
+    peakPausedPayload = Math.max(peakPausedPayload, pausedPayload);
     queue.push(frame);
     queuedAt.push(performance.now());
     return drained;
@@ -226,9 +243,11 @@ export function runPeer(
 
   const openWindow = (): void => {
     metrics.stop();
-    metrics = startMetrics();
+    metrics = startMetrics(250, config.countAllocations && config.link !== "same-thread");
     counters.start();
     windowStart = performance.now();
+    peakPausedPayload = pausedPayload;
+    if (config.stress && caseSpec.name === "relay-stall") nextPauseAt = windowStart;
     windowBase = { bytes, messages };
     handle = new Histogram();
     gateWait = new Histogram();
@@ -238,6 +257,34 @@ export function runPeer(
     clearTimeout(windowTimer);
     windowTimer = setTimeout(closeWindow, config.measureMs);
     if (rated && rateSpec) {
+      if (config.stress && caseSpec.name === "firehose") {
+        const dir = process.env.BENCH_FIREHOSE_SNAPSHOT_DIR;
+        let capture: Parameters<typeof retainedBuffers>[0];
+        if (dir) {
+          mkdirSync(dir, { recursive: true });
+          const prefix = join(dir, `peer-${process.pid}`);
+          writeHeapSnapshot(prefix + "-baseline.heapsnapshot");
+          capture = (baseline, before, sample) => {
+            const state = {
+              sample,
+              elapsedMs: performance.now() - windowStart,
+              consumed: messages - windowBase.messages,
+              baseline,
+              before,
+              delta: before - baseline,
+              queueFrames: rated.queuedFrames,
+              queuePayload: rated.queuedBytes,
+              socket: endpoint.stats?.(),
+            };
+            writeHeapSnapshot(prefix + "-peak.heapsnapshot");
+            writeFileSync(
+              prefix + "-peak.json",
+              JSON.stringify({ ...state, after: process.memoryUsage().arrayBuffers }, null, 2),
+            );
+          };
+        }
+        retained = retainedBuffers(capture);
+      }
       rated.resetPeaks();
       series = [];
       clearInterval(sampler);
@@ -276,8 +323,10 @@ export function runPeer(
         ms: round(now - windowStart),
       },
       metrics: metrics.stop(),
+      retainedBuffers: retained?.result,
       pausedMs: round(pausedMs),
       pauses,
+      peakPausedPayloadBytes: slow ? peakPausedPayload : undefined,
       handleMs: handle.summary(),
       gateWaitMs: slow || rated ? gateWait.summary() : undefined,
       transport: counters.stop(),
@@ -406,6 +455,7 @@ export function runPeer(
         frames++;
       }
     }
+    pausedPayload = 0;
     queue.length = 0;
     queuedAt.length = 0;
     const wake = resolveDrained;

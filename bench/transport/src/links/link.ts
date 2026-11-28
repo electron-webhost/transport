@@ -14,9 +14,11 @@ import { type Endpoint, fromSocket, rawFromNodePort } from "../endpoint.ts";
 import { servePeer } from "../fetch.ts";
 import { runPeer } from "../peer.ts";
 import type { StatsTree } from "../stats.ts";
+import { stressPeer } from "../stress-peer.ts";
 
 /** What a link gives the sender: a stream endpoint, or a port for port-fetch, and a way to tear down. */
 export interface LinkHandle {
+  breakPeer?(): Promise<unknown> | void;
   endpoint?: Endpoint;
   port?: NodeMessagePort;
   /** Counters of what the link itself runs in this process besides the endpoint (the relay). */
@@ -78,5 +80,7 @@ export function startPortPeer(
     config.variant === "raw"
       ? rawFromNodePort(port)
       : fromSocket(socketFromPort(fromNodePort(port), portSocketOptions(config)));
+  if (config.stress && config.caseSpec.name === "channels") return { stop: () => endpoint.close() };
+  if (config.stress && config.caseSpec.name === "storm") return stressPeer(endpoint, "storm");
   return runPeer(endpoint, config, report);
 }

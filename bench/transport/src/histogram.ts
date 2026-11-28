@@ -61,6 +61,7 @@ export class Histogram {
       p50Ms: round(this.percentile(0.5)),
       p95Ms: round(this.percentile(0.95)),
       p99Ms: round(this.percentile(0.99)),
+      p999Ms: round(this.percentile(0.999)),
       maxMs: round(this.#maxUs / 1000),
       meanMs: this.#count ? round(this.#sumUs / this.#count / 1000) : 0,
     };
@@ -95,6 +96,7 @@ export interface HistogramSummary {
   p50Ms: number;
   p95Ms: number;
   p99Ms: number;
+  p999Ms: number;
   maxMs: number;
   meanMs: number;
 }

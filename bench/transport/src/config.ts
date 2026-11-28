@@ -12,6 +12,12 @@ export type WsReceiver = "pausable" | "standard";
 
 /** What both sides of a run need to know; serializable, so workers and child processes get a copy. */
 export interface RunConfig {
+  stress?: boolean;
+  countAllocations?: boolean;
+  profile?: { kind: "cpu" | "heap"; prefix: string };
+  point?: { axis: string; value: number };
+  relayHops?: number;
+  channels?: number;
   link: LinkName;
   variant: Variant;
   suite: Suite;
@@ -60,12 +66,9 @@ export const LINKS: readonly LinkName[] = ["same-thread", "worker", "ws", "relay
 
 /** Which (link, variant) pairs a case can run on. */
 export function supports(config: Pick<RunConfig, "link" | "variant" | "caseSpec">): string | undefined {
-  const { link, variant, caseSpec } = config;
-  if (caseSpec.fetch) {
-    if (link === "ws" || link === "relay") return "port-fetch needs a message port; the ws and relay links have none";
-    if (variant === "raw") return "port-fetch cases have no raw variant (the raw stream cases are the raw baseline)";
-    return undefined;
-  }
-  if (link === "relay" && variant === "raw") return "the relay link exists only for the package variant";
+  const { link, caseSpec } = config;
+  if (caseSpec.fetch && (link === "ws" || link === "relay"))
+    return "port-fetch needs a message port; the ws and relay links have none";
+
   return undefined;
 }

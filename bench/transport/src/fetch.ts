@@ -9,7 +9,8 @@ import { Histogram, round } from "./histogram.ts";
 import type { HistogramSummary } from "./histogram.ts";
 import { type ProcessMetrics, startMetrics } from "./metrics.ts";
 import type { MeasureHooks } from "./producer.ts";
-import { type StatsTree, statsWindow, toStatsTree } from "./stats.ts";
+import { rawClient, rawServe } from "./raw-fetch.ts";
+import { type StatsTree, sumStats, statsWindow, toStatsTree } from "./stats.ts";
 import { corpus } from "./workload.ts";
 
 /**
@@ -32,67 +33,78 @@ export interface FetchResult {
 export function servePeer(port: NodeMessagePort, config: RunConfig): { close(): void } {
   const { bytes, chunkBytes } = config.caseSpec.fetch ?? { bytes: 0, chunkBytes: 0 };
   const chunk = corpus(Math.max(1, chunkBytes || bytes), config.seed, "random");
-  const json = JSON.stringify({ data: "x".repeat(Math.max(0, bytes - 12)) });
+  const json =
+    config.caseSpec.fetch?.kind !== "json" ? "" : JSON.stringify({ data: "x".repeat(Math.max(0, bytes - 12)) });
   let metrics = startMetrics();
   let metricsResult: ProcessMetrics | undefined;
   let transport: StatsTree | undefined;
   let server: { close(): void } | undefined;
   const counters = statsWindow(() => (server ? readStats(server) : undefined));
-  server = servePort(
-    fromNodePort(port),
-    async (request) => {
-      const url = new URL(request.url);
-      switch (url.pathname) {
-        case "/json":
-          return new Response(json, { headers: { "content-type": "application/json" } });
-        case "/stream":
-        case "/download": {
-          const total = Number(url.searchParams.get("bytes") ?? bytes);
-          let sent = 0;
-          return new Response(
-            new ReadableStream<Uint8Array>({
-              pull(controller) {
-                if (sent >= total) {
-                  controller.close();
-                  return;
-                }
-                const piece = chunk.subarray(0, Math.min(chunk.byteLength, total - sent));
-                sent += piece.byteLength;
-                controller.enqueue(piece);
-              },
-            }),
-            { headers: { "content-type": "application/octet-stream" } },
-          );
-        }
-        case "/upload": {
-          let received = 0;
-          if (request.body) {
-            const reader = request.body.getReader();
-            for (;;) {
-              const { done, value } = await reader.read();
-              if (done) break;
-              received += value.byteLength;
-            }
-          }
-          return new Response(String(received));
-        }
-        case "/__measure":
-          metrics.stop();
-          metrics = startMetrics();
-          counters.start();
-          return new Response("ok");
-        case "/__stats":
-          metricsResult ??= metrics.stop();
-          transport ??= counters.stop();
-          return new Response(JSON.stringify({ metrics: metricsResult, transport }), {
-            headers: { "content-type": "application/json" },
-          });
-        default:
-          return new Response("not found", { status: 404 });
+  const handle: PortFetch = async (request) => {
+    const url = new URL(request.url);
+    switch (url.pathname) {
+      case "/stall-body":
+        return new Response(
+          new ReadableStream<Uint8Array>({
+            start(controller) {
+              controller.enqueue(chunk);
+            },
+          }),
+        );
+      case "/stall":
+        return new Promise<Response>(() => {});
+      case "/json":
+        return new Response(json, { headers: { "content-type": "application/json" } });
+      case "/stream":
+      case "/download": {
+        const total = Number(url.searchParams.get("bytes") ?? bytes);
+        let sent = 0;
+        return new Response(
+          new ReadableStream<Uint8Array>({
+            pull(controller) {
+              if (sent >= total) {
+                controller.close();
+                return;
+              }
+              const piece = chunk.subarray(0, Math.min(chunk.byteLength, total - sent));
+              sent += piece.byteLength;
+              controller.enqueue(piece);
+            },
+          }),
+          { headers: { "content-type": "application/octet-stream" } },
+        );
       }
-    },
-    { windowBytes: config.windowBytes, ...config.options.portFetch },
-  );
+      case "/upload": {
+        let received = 0;
+        if (request.body) {
+          const reader = request.body.getReader();
+          for (;;) {
+            const { done, value } = await reader.read();
+            if (done) break;
+            received += value.byteLength;
+          }
+        }
+        return new Response(String(received));
+      }
+      case "/__measure":
+        metrics.stop();
+        metrics = startMetrics(250, config.countAllocations && config.link !== "same-thread");
+        counters.start();
+        return new Response("ok");
+      case "/__stats":
+        metricsResult ??= metrics.stop();
+        transport ??= counters.stop();
+        return new Response(JSON.stringify({ metrics: metricsResult, transport }), {
+          headers: { "content-type": "application/json" },
+        });
+      default:
+        return new Response("not found", { status: 404 });
+    }
+  };
+  server =
+    config.variant === "raw"
+      ? rawServe(port, handle)
+      : servePort(fromNodePort(port), handle, { windowBytes: config.windowBytes, ...config.options.portFetch });
   return server;
 }
 
@@ -103,21 +115,26 @@ export function servePeer(port: NodeMessagePort, config: RunConfig): { close(): 
  * of `/__stats`, sent right after the loop.
  */
 export async function runFetchClient(
-  port: NodeMessagePort,
+  ports: NodeMessagePort[],
   config: RunConfig,
   hooks: MeasureHooks = {},
 ): Promise<FetchResult> {
   const spec = config.caseSpec.fetch;
   if (!spec) throw new Error(`case ${config.caseSpec.name} is not a fetch case`);
-  const fetch: PortFetch = createPortFetch(fromNodePort(port), {
-    windowBytes: config.windowBytes,
-    ...config.options.portFetch,
-  });
-  const clientStats = statsWindow(() => readStats(fetch));
+  const clients = ports.map((port) =>
+    config.variant === "raw"
+      ? rawClient(port)
+      : createPortFetch(fromNodePort(port), {
+          windowBytes: config.windowBytes,
+          ...config.options.portFetch,
+        }),
+  );
+  const clientStats = statsWindow(() => sumStats(clients.map((client) => readStats(client))));
   const origin = "http://bench.local";
   const upload = spec.kind === "upload" ? corpus(spec.chunkBytes, config.seed, "random") : undefined;
 
   const one = async (
+    fetch: PortFetch,
     record: boolean,
     ttfb: Histogram,
     complete: Histogram,
@@ -138,8 +155,9 @@ export async function runFetchClient(
               controller.close();
               return;
             }
-            sent += upload!.byteLength;
-            controller.enqueue(upload!);
+            const piece = upload!.subarray(0, Math.min(upload!.length, spec.bytes - sent));
+            sent += piece.byteLength;
+            controller.enqueue(piece);
           },
         });
         response = await fetch(new Request(`${origin}/upload`, { method: "POST", body, duplex: "half" }));
@@ -183,10 +201,10 @@ export async function runFetchClient(
     counters: FetchResult["requests"],
   ) => {
     let bytes = 0;
-    const workers = Array.from({ length: spec.concurrency }, async () => {
+    const workers = Array.from({ length: spec.concurrency * clients.length }, async (_, lane) => {
       while (performance.now() < untilMs) {
         // Not `bytes += await one()`: that reads `bytes` before the await and loses the other workers' updates.
-        const done = await one(record, ttfb, complete, cancelHist, counters);
+        const done = await one(clients[lane % clients.length], record, ttfb, complete, cancelHist, counters);
         bytes += done;
       }
     });
@@ -196,7 +214,7 @@ export async function runFetchClient(
 
   const scratch = { started: 0, completed: 0, failed: 0 };
   await loop(performance.now() + config.warmupMs, false, new Histogram(), new Histogram(), new Histogram(), scratch);
-  await (await fetch(new Request(`${origin}/__measure`))).text();
+  await Promise.all(clients.map(async (fetch) => (await fetch(new Request(`${origin}/__measure`))).text()));
 
   const ttfb = new Histogram();
   const complete = new Histogram();
@@ -209,7 +227,12 @@ export async function runFetchClient(
   const measureMs = performance.now() - measureStart;
   const transport = clientStats.stop();
   hooks.measureEnd?.();
-  const peerStats = expect(await (await fetch(new Request(`${origin}/__stats`))).json(), isRecord, "peer stats");
+  const peers = await Promise.all(
+    clients.map(async (fetch) =>
+      expect(await (await fetch(new Request(`${origin}/__stats`))).json(), isRecord, "peer stats"),
+    ),
+  );
+  const peerStats = peers[0];
   const peerMetrics = expect(peerStats.metrics, isProcessMetrics, "peer metrics");
   return {
     requests: counters,
@@ -222,7 +245,7 @@ export async function runFetchClient(
       measureMs: round(measureMs),
     },
     cancel: spec.kind === "cancel" ? { samples: cancelHist.count, cancelToSettledMs: cancelHist.summary() } : undefined,
-    peer: { metrics: peerMetrics, transport: toStatsTree(peerStats.transport) },
+    peer: { metrics: peerMetrics, transport: sumStats(peers.map((peer) => toStatsTree(peer.transport))) },
     transport,
   };
 }

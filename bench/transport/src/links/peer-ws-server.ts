@@ -5,10 +5,13 @@ import type { WebSocket as WsSocket } from "ws";
 import { fromSocket, rawFromWs } from "../endpoint.ts";
 import { expect, isRunConfig, parseJson } from "../guards.ts";
 import { runPeer } from "../peer.ts";
+import { startProfile } from "../profile.ts";
+import { stressPeer } from "../stress-peer.ts";
 import { webSocketOptions } from "./link.ts";
 
 // The server process of the `ws` and `relay` links: one connection, the peer logic on it.
 const config = expect(parseJson(process.argv[2] ?? "{}"), isRunConfig, "run config");
+const finish = await startProfile(config, "server");
 const server = new WebSocketServer({
   host: "127.0.0.1",
   port: 0,
@@ -21,8 +24,14 @@ server.on("connection", (socket) => {
   const transport = config.wsReceiver === "standard" ? withoutPause(socket) : socket;
   const endpoint =
     config.variant === "raw" ? rawFromWs(socket) : fromSocket(socketFromWebSocket(transport, webSocketOptions(config)));
-  const peer = runPeer(endpoint, config, (report) => process.stdout.write(`PEERCLOSE ${JSON.stringify(report)}\n`));
+  const peer =
+    config.stress && config.caseSpec.name === "socket-death"
+      ? stressPeer(endpoint, "socket-death")
+      : runPeer(endpoint, config, (report) => process.stdout.write(`PEERCLOSE ${JSON.stringify(report)}\n`));
   socket.once("close", () => peer.stop());
+});
+server.once("error", (error) => {
+  process.stdout.write("SERVERERROR " + error.message + "\n", () => process.exit(1));
 });
 server.once("listening", () => {
   const address = server.address();
@@ -44,7 +53,13 @@ function withoutPause(socket: WsSocket): WsSocket {
   });
 }
 
-process.on("SIGTERM", () => {
+// Parent pipe closes on normal teardown and if the run process is killed.
+process.stdin.on("data", () => {
+  for (const client of server.clients) client.terminate();
+});
+process.stdin.resume();
+process.stdin.once("end", async () => {
+  await finish?.();
   server.close();
   process.exit(0);
 });

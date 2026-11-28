@@ -16,12 +16,12 @@ import { type LinkHandle, webSocketOptions, wsProtocols } from "./link.ts";
  */
 export async function startWsServer(
   config: RunConfig,
-): Promise<{ url: string; peerClose: Promise<unknown>; stop(): Promise<void> }> {
+): Promise<{ url: string; breakPeer(): void; peerClose: Promise<unknown>; stop(): Promise<void> }> {
   const child = spawn(
     process.execPath,
     [...process.execArgv, fileURLToPath(new URL("./peer-ws-server.ts", import.meta.url)), JSON.stringify(config)],
     {
-      stdio: ["ignore", "pipe", "inherit"],
+      stdio: ["pipe", "pipe", "inherit"],
     },
   );
   let reportClose: ((report: unknown) => void) | undefined;
@@ -30,18 +30,22 @@ export async function startWsServer(
     const lines = createInterface({ input: child.stdout });
     lines.on("line", (line) => {
       if (line.startsWith("LISTENING ")) resolve(line.slice("LISTENING ".length).trim());
+      else if (line.startsWith("SERVERERROR ")) reject(new Error(line.slice("SERVERERROR ".length)));
       else if (line.startsWith("PEERCLOSE ")) reportClose?.(parseJson(line.slice("PEERCLOSE ".length)));
     });
     child.once("exit", (code) => reject(new Error(`ws server exited with ${code} before listening`)));
   });
   return {
     url,
+    breakPeer: () => {
+      child.stdin.write("drop");
+    },
     peerClose,
     stop: () =>
-      new Promise((resolve) => {
-        if (child.exitCode !== null) return resolve();
-        child.once("exit", () => resolve());
-        child.kill("SIGTERM");
+      new Promise((resolve, reject) => {
+        if (child.exitCode !== null || child.signalCode !== null) return resolve();
+        child.once("exit", (code) => (code === 0 ? resolve() : reject(new Error("WS peer exited with " + code))));
+        child.stdin.end();
       }),
   };
 }
@@ -59,6 +63,7 @@ export async function setupWs(config: RunConfig): Promise<LinkHandle> {
   await endpoint.ready();
   return {
     endpoint,
+    breakPeer: () => server.breakPeer(),
     peerClose: server.peerClose,
     async teardown() {
       endpoint.close();

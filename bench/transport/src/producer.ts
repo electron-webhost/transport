@@ -10,6 +10,7 @@ import type { RunConfig } from "./config.ts";
 import type { CloseInfo, Endpoint } from "./endpoint.ts";
 import { expect, isPeerStats } from "./guards.ts";
 import { round } from "./histogram.ts";
+import { retainedBuffers } from "./metrics.ts";
 import type { PeerStats } from "./peer.ts";
 import {
   type ControlOut,
@@ -40,6 +41,7 @@ import { corpus, type StreamSpec } from "./workload.ts";
  * reply on the closed connection.
  */
 export interface StreamResult {
+  retainedBuffers?: ReturnType<typeof retainedBuffers>["result"];
   stream?: SchedulerStats;
   rpc?: SchedulerStats;
   /**
@@ -311,8 +313,10 @@ export async function runProducer(
   if (recoverAt !== undefined) recoveryStart = measureStart + recoverAt * config.measureMs;
 
   // The backlog series (`consumer` cases), sampled on this side's clock.
+  const retained = config.stress && caseSpec.name === "firehose" ? retainedBuffers() : undefined;
   const series: SenderSample[] = [];
   const sampleBacklog = () => {
+    retained?.sample();
     const now = performance.now();
     const m = process.memoryUsage();
     series.push({
@@ -439,6 +443,7 @@ export async function runProducer(
     rpc: rpc?.stats(),
     goodput,
     drain,
+    retainedBuffers: retained?.result,
     reverseConsumed,
     cancel,
     closed: remoteClose,
@@ -464,7 +469,7 @@ function emptyPeer(consumed: { bytes: number; messages: number; lastSeq: number 
     consumed,
     pausedMs: 0,
     pauses: 0,
-    handleMs: { samples: 0, p50Ms: 0, p95Ms: 0, p99Ms: 0, maxMs: 0, meanMs: 0 },
+    handleMs: { samples: 0, p50Ms: 0, p95Ms: 0, p99Ms: 0, p999Ms: 0, maxMs: 0, meanMs: 0 },
   };
 }
 

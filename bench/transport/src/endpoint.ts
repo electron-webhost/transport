@@ -34,8 +34,13 @@ export interface CloseInfo {
 
 export function rawFromNodePort(port: NodeMessagePort): Endpoint {
   port.start();
+  let rawMessagesSent = 0;
   return {
-    send: (data) => port.postMessage(data),
+    stats: () => ({ rawMessagesSent }),
+    send: (data) => {
+      rawMessagesSent++;
+      port.postMessage(data);
+    },
     onMessage(handler) {
       const listener = (data: unknown) => {
         if (typeof data === "string" || data instanceof Uint8Array) void handler(data);
@@ -55,8 +60,13 @@ export function rawFromNodePort(port: NodeMessagePort): Endpoint {
 
 export function rawFromWs(socket: WsSocket): Endpoint {
   socket.binaryType = "nodebuffer";
+  let rawMessagesSent = 0;
   return {
-    send: (data) => socket.send(data),
+    stats: () => ({ rawMessagesSent }),
+    send: (data) => {
+      rawMessagesSent++;
+      socket.send(data);
+    },
     onMessage(handler) {
       const listener = (data: Buffer | ArrayBuffer | Buffer[], isBinary: boolean) => {
         const bytes = Array.isArray(data)

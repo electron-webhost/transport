@@ -25,10 +25,25 @@ export async function setupWorker(config: RunConfig): Promise<LinkHandle> {
     worker.once("error", reject);
   });
   return {
+    breakPeer: () => worker.terminate(),
     peerClose,
     endpoint: config.caseSpec.fetch ? undefined : senderEndpoint(port1, config),
     port: config.caseSpec.fetch ? port1 : undefined,
     async teardown() {
+      if (config.profile) {
+        await new Promise<void>((resolve, reject) => {
+          const saved = (msg: unknown) => {
+            if (msg === "profile saved") {
+              worker.off("message", saved);
+              resolve();
+            }
+          };
+          worker.on("message", saved);
+          worker.once("error", reject);
+          // oxlint-disable-next-line unicorn/require-post-message-target-origin -- Node worker IPC
+          worker.postMessage("save profile");
+        });
+      }
       port1.close();
       await worker.terminate();
     },
