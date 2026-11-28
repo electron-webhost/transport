@@ -1,0 +1,77 @@
+name: Transport performance
+on:
+  workflow_dispatch:
+    inputs:
+      suite:
+        description: Paired suite, or stress probes only
+        type: choice
+        options: [smoke, full, stress]
+        default: smoke
+      cases:
+        description: Comma-separated case names (empty uses the curated selection)
+        type: string
+        required: false
+      repeats:
+        description: Fresh processes per configuration
+        type: number
+        default: 5
+  schedule:
+    - cron: "17 4 * * 1"
+
+permissions:
+  contents: read
+
+jobs:
+  measure:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 300
+    env:
+      SUITE: ${{ inputs.suite || 'smoke' }}
+      CASES: ${{ inputs.cases }}
+      REPEATS: ${{ inputs.repeats || 5 }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v6
+      - uses: pnpm/action-setup@v6
+      - uses: actions/setup-node@v6
+        with:
+          node-version: "26"
+      - run: pnpm install --frozen-lockfile
+      - name: Paired costs
+        if: env.SUITE != 'stress'
+        run: pnpm bench --suite "$SUITE" --link worker --case "${CASES:-terminal,fetch-stream-256k}" --repeat "$REPEATS" --allocation-count --out results/paired.json
+      - name: Scaling
+        if: env.SUITE != 'stress'
+        run: |
+          pnpm bench sweep --axis payload --values 0,4096,1048576,67108864 --repeat "$REPEATS" --out results/payload.json
+          pnpm bench sweep --axis concurrency --values 1,8,32 --repeat "$REPEATS" --out results/concurrency.json
+          pnpm bench sweep --axis window --values 65536,262144,1048576 --repeat "$REPEATS" --out results/window.json
+          pnpm bench sweep --axis ack --values 0,8192,32768 --repeat "$REPEATS" --out results/ack.json
+          pnpm bench sweep --axis credit --out results/credit.json
+      - name: CPU profile
+        if: env.SUITE != 'stress'
+        run: pnpm bench --case fetch-stream-256k --variant package --link worker --profile cpu --out results/profile.json
+      - name: Stress bounds
+        if: ${{ !cancelled() }}
+        run: |
+          probes=knee,firehose,body-64m,worker-death,socket-death,relay-stall
+          count=1
+          if [[ "$SUITE" == "stress" ]]; then
+            probes="${CASES:-$probes}"
+            count="$REPEATS"
+          fi
+          pnpm bench stress --case "$probes" --repeat "$count" --out results/stress.json
+      - name: Offline report
+        if: ${{ !cancelled() }}
+        run: pnpm bench report results
+      - uses: actions/upload-artifact@v4
+        if: ${{ !cancelled() }}
+        with:
+          name: transport-perf-${{ matrix.os }}-${{ github.run_attempt }}
+          path: bench/transport/results/
