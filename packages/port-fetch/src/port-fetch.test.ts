@@ -80,7 +80,7 @@ describe("round trips", () => {
       return new Response("hello", { status: 201, statusText: "Created", headers });
     });
 
-    const response = await fetch(new Request("http://app.desktop/things", { headers: { "x-test": "yes" } }));
+    const response = await fetch(new Request("http://transport.example/things", { headers: { "x-test": "yes" } }));
 
     expect([response.status, response.statusText]).toEqual([201, "Created"]);
     expect(response.headers.get("x-echo")).toBe("yes");
@@ -95,7 +95,7 @@ describe("round trips", () => {
     });
 
     const response = await fetch(
-      new Request("http://app.desktop/api/items", {
+      new Request("http://transport.example/api/items", {
         method: "POST",
         headers: { "content-type": "application/json" },
         body: JSON.stringify({ name: "x" }),
@@ -113,7 +113,7 @@ describe("round trips", () => {
     const form = new FormData();
     form.set("title", "Hello form");
 
-    const response = await fetch(new Request("http://app.desktop/action", { method: "POST", body: form }));
+    const response = await fetch(new Request("http://transport.example/action", { method: "POST", body: form }));
 
     expect(await response.text()).toBe("Hello form");
   });
@@ -125,9 +125,9 @@ describe("round trips", () => {
         : new Response(null, { status: 204 }),
     );
 
-    const noContent = await fetch(new Request("http://app.desktop/x", { method: "DELETE" }));
+    const noContent = await fetch(new Request("http://transport.example/x", { method: "DELETE" }));
     expect([noContent.status, noContent.body]).toEqual([204, null]);
-    const head = await fetch(new Request("http://app.desktop/x", { method: "HEAD" }));
+    const head = await fetch(new Request("http://transport.example/x", { method: "HEAD" }));
     expect([head.status, head.headers.get("x-len"), head.body]).toEqual([200, "5", null]);
   });
 
@@ -139,7 +139,7 @@ describe("round trips", () => {
       type: "request",
       id: 99,
       method: "GET",
-      url: "http://app.desktop/",
+      url: "http://transport.example/",
       headers: [],
       hasBody: true,
     });
@@ -147,7 +147,7 @@ describe("round trips", () => {
     sendRaw({ type: "request-end", id: 99 });
     await tick();
 
-    const response = await fetch(new Request("http://app.desktop/"));
+    const response = await fetch(new Request("http://transport.example/"));
 
     expect(await response.text()).toBe("no body");
     expect(clientPort.received.find((m) => m.type === "response" && m.id === 99)).toBeTruthy();
@@ -159,7 +159,7 @@ describe("streaming", () => {
     const { stream, write, close } = manualStream();
     const { fetch } = connect(() => new Response(stream));
 
-    const response = await fetch(new Request("http://app.desktop/stream"));
+    const response = await fetch(new Request("http://transport.example/stream"));
     const reader = response.body!.getReader();
     const decoder = new TextDecoder();
 
@@ -188,7 +188,7 @@ describe("streaming", () => {
         ),
     );
 
-    const response = await fetch(new Request("http://app.desktop/events"));
+    const response = await fetch(new Request("http://transport.example/events"));
     const reader = response.body!.getReader();
     const events: string[] = [];
     for (let i = 0; i < 5; i++) events.push(new TextDecoder().decode((await reader.read()).value));
@@ -210,7 +210,9 @@ describe("streaming", () => {
       return new Response(seen);
     });
 
-    const pending = fetch(new Request("http://app.desktop/upload", { method: "POST", body: stream, duplex: "half" }));
+    const pending = fetch(
+      new Request("http://transport.example/upload", { method: "POST", body: stream, duplex: "half" }),
+    );
     write("part 1,");
     await tick();
     write("part 2");
@@ -235,7 +237,7 @@ describe("cancellation", () => {
       );
     });
 
-    const response = await fetch(new Request("http://app.desktop/forever"));
+    const response = await fetch(new Request("http://transport.example/forever"));
     const reader = response.body!.getReader();
     await reader.read();
     await reader.cancel("done reading");
@@ -258,7 +260,7 @@ describe("cancellation", () => {
     );
     const controller = new AbortController();
 
-    const pending = fetch(new Request("http://app.desktop/slow", { signal: controller.signal }));
+    const pending = fetch(new Request("http://transport.example/slow", { signal: controller.signal }));
     await tick();
     controller.abort();
 
@@ -277,7 +279,7 @@ describe("cancellation", () => {
       { timeoutMs: 40 },
     );
 
-    await expect(fetch(new Request("http://app.desktop/hang"))).rejects.toBeInstanceOf(PortFetchTimeoutError);
+    await expect(fetch(new Request("http://transport.example/hang"))).rejects.toBeInstanceOf(PortFetchTimeoutError);
     await tick();
     expect(signal?.aborted).toBe(true);
     expect(serverPort.received.some((m) => m.type === "cancel")).toBe(true);
@@ -301,7 +303,7 @@ describe("flow control", () => {
       { serverWindowBytes: windowBytes },
     );
 
-    const response = await fetch(new Request("http://app.desktop/big"));
+    const response = await fetch(new Request("http://transport.example/big"));
     const reader = response.body!.getReader();
     let total = 0;
     let maxOutstanding = 0;
@@ -326,7 +328,7 @@ describe("flow control", () => {
   it("splits a chunk larger than the window", async () => {
     const { fetch, clientPort } = connect(() => new Response(new Uint8Array(3000)), { serverWindowBytes: 1024 });
 
-    const response = await fetch(new Request("http://app.desktop/one-chunk"));
+    const response = await fetch(new Request("http://transport.example/one-chunk"));
     expect((await response.arrayBuffer()).byteLength).toBe(3000);
     const sizes = clientPort.received.flatMap((m) => (m.type === "response-chunk" ? [m.chunk.byteLength] : []));
     expect(Math.max(...sizes)).toBeLessThanOrEqual(1024);
@@ -342,8 +344,8 @@ describe("concurrency and failures", () => {
       return new Response(`answer for ${url.pathname}`);
     });
 
-    const first = fetch(new Request("http://app.desktop/first"));
-    const second = await fetch(new Request("http://app.desktop/second"));
+    const first = fetch(new Request("http://transport.example/first"));
+    const second = await fetch(new Request("http://transport.example/second"));
     expect(await second.text()).toBe("answer for /second");
     releaseFirst();
     expect(await (await first).text()).toBe("answer for /first");
@@ -354,15 +356,15 @@ describe("concurrency and failures", () => {
       throw new Error("handler exploded");
     });
 
-    await expect(fetch(new Request("http://app.desktop/boom"))).rejects.toThrow(RemoteFetchError);
-    await expect(fetch(new Request("http://app.desktop/boom"))).rejects.toThrow("handler exploded");
+    await expect(fetch(new Request("http://transport.example/boom"))).rejects.toThrow(RemoteFetchError);
+    await expect(fetch(new Request("http://transport.example/boom"))).rejects.toThrow("handler exploded");
   });
 
   it("errors the response body when it fails mid-stream", async () => {
     const { stream, write, fail } = manualStream();
     const { fetch } = connect(() => new Response(stream));
 
-    const response = await fetch(new Request("http://app.desktop/broken"));
+    const response = await fetch(new Request("http://transport.example/broken"));
     const reader = response.body!.getReader();
     write("ok");
     await reader.read();
@@ -380,8 +382,8 @@ describe("concurrency and failures", () => {
         }),
     );
 
-    const a = fetch(new Request("http://app.desktop/a"));
-    const b = fetch(new Request("http://app.desktop/b"));
+    const a = fetch(new Request("http://transport.example/a"));
+    const b = fetch(new Request("http://transport.example/b"));
     await tick();
     channel.port1.close();
 
@@ -400,7 +402,7 @@ describe("concurrency and failures", () => {
         }),
     );
 
-    void fetch(new Request("http://app.desktop/a")).catch(() => {});
+    void fetch(new Request("http://transport.example/a")).catch(() => {});
     await tick();
     server.close();
 
@@ -414,7 +416,7 @@ describe("review regressions", () => {
       serverWindowBytes: 1024 * 1024,
     });
 
-    const body = await (await fetch(new Request("http://app.desktop/big"))).arrayBuffer();
+    const body = await (await fetch(new Request("http://transport.example/big"))).arrayBuffer();
 
     expect(body.byteLength).toBe(3 * 1024 * 1024);
     const chunks = clientPort.received.filter((m) => m.type === "response-chunk");
@@ -440,7 +442,7 @@ describe("review regressions", () => {
       return new Response(source);
     });
 
-    const response = await fetch(new Request("http://app.desktop/stuck"));
+    const response = await fetch(new Request("http://transport.example/stuck"));
     await response.body!.cancel();
     await tick(30);
 
@@ -460,7 +462,7 @@ describe("review regressions", () => {
     const { fetch } = connect(() => new Response(null, { status: 413 }), { windowBytes: 4 });
 
     const response = await fetch(
-      new Request("http://app.desktop/upload", { method: "POST", body: source, duplex: "half" }),
+      new Request("http://transport.example/upload", { method: "POST", body: source, duplex: "half" }),
     );
     await tick(30);
 
@@ -482,7 +484,9 @@ describe("review regressions", () => {
       return new Promise<Response>(() => {});
     });
 
-    const pending = fetch(new Request("http://app.desktop/upload", { method: "POST", body: source, duplex: "half" }));
+    const pending = fetch(
+      new Request("http://transport.example/upload", { method: "POST", body: source, duplex: "half" }),
+    );
     await tick();
     controller.error(new Error("upload failed"));
 
@@ -500,7 +504,7 @@ describe("review regressions", () => {
         }),
       { headersTimeoutMs: 30 },
     );
-    const err = await slowHead.fetch(new Request("http://app.desktop/slow-head")).catch((e: unknown) => e);
+    const err = await slowHead.fetch(new Request("http://transport.example/slow-head")).catch((e: unknown) => e);
     expect(err).toBeInstanceOf(PortFetchTimeoutError);
     expect(err).toMatchObject({ phase: "headers" });
     await tick();
@@ -508,7 +512,7 @@ describe("review regressions", () => {
 
     const { stream, write } = manualStream();
     const sse = connect(() => new Response(stream), { headersTimeoutMs: 250 });
-    const response = await sse.fetch(new Request("http://app.desktop/sse"));
+    const response = await sse.fetch(new Request("http://transport.example/sse"));
     const reader = response.body!.getReader();
     await tick(300);
     write("data: late\n\n");
@@ -527,7 +531,7 @@ describe("review regressions", () => {
       { idleTimeoutMs: 30 },
     );
 
-    const response = await fetch(new Request("http://app.desktop/stall"));
+    const response = await fetch(new Request("http://transport.example/stall"));
     write("first");
     const reader = response.body!.getReader();
     expect(new TextDecoder().decode((await reader.read()).value)).toBe("first");
@@ -540,7 +544,7 @@ describe("review regressions", () => {
   it("reports Response.error() (status 0) as a failure instead of hanging (finding 8)", async () => {
     const { fetch } = connect(() => Response.error());
 
-    await expect(fetch(new Request("http://app.desktop/network-error"))).rejects.toBeInstanceOf(RemoteFetchError);
+    await expect(fetch(new Request("http://transport.example/network-error"))).rejects.toBeInstanceOf(RemoteFetchError);
   });
 
   it("rejects a fetch started after the port closed (finding 9)", async () => {
@@ -548,7 +552,7 @@ describe("review regressions", () => {
     channel.port2.close();
     await tick(10);
 
-    await expect(fetch(new Request("http://app.desktop/late"))).rejects.toBeInstanceOf(PortClosedError);
+    await expect(fetch(new Request("http://transport.example/late"))).rejects.toBeInstanceOf(PortClosedError);
   });
 
   it("reports a response whose body is already locked, with nothing escaping the server (re-review 1)", async () => {
@@ -565,7 +569,7 @@ describe("review regressions", () => {
     });
     try {
       // Rejected before the head: the server notices the locked body and reports an error.
-      await expect(fetch(new Request("http://app.desktop/locked"))).rejects.toBeInstanceOf(RemoteFetchError);
+      await expect(fetch(new Request("http://transport.example/locked"))).rejects.toBeInstanceOf(RemoteFetchError);
       await tick();
 
       expect(serverRequest?.signal.aborted).toBe(true);
@@ -591,7 +595,7 @@ describe("review regressions", () => {
       return new Response(stream);
     });
     try {
-      const response = await fetch(new Request("http://app.desktop/breaks"));
+      const response = await fetch(new Request("http://transport.example/breaks"));
       await expect(response.text()).rejects.toBeInstanceOf(RemoteFetchError);
       await tick();
 
@@ -608,7 +612,7 @@ describe("review regressions", () => {
       serverRequest = request;
       return new Promise<Response>(noop);
     });
-    const request = new Request("http://app.desktop/upload", {
+    const request = new Request("http://transport.example/upload", {
       method: "POST",
       body: new ReadableStream<Uint8Array>({ pull: () => new Promise(noop) }),
       duplex: "half",
@@ -644,7 +648,7 @@ describe("review regressions", () => {
     });
 
     const response = await fetch(
-      new Request("http://app.desktop/early", { method: "POST", body: source, duplex: "half" }),
+      new Request("http://transport.example/early", { method: "POST", body: source, duplex: "half" }),
     );
     await tick();
 
@@ -671,7 +675,7 @@ describe("review regressions", () => {
     });
 
     const response = await fetch(
-      new Request("http://app.desktop/early-body", {
+      new Request("http://transport.example/early-body", {
         method: "POST",
         body: new ReadableStream<Uint8Array>({ pull: () => new Promise(noop) }),
         duplex: "half",
@@ -694,6 +698,6 @@ describe("review regressions", () => {
     };
     const fetch = createPortFetch(broken);
 
-    await expect(fetch(new Request("http://app.desktop/x"))).rejects.toThrow("port is broken");
+    await expect(fetch(new Request("http://transport.example/x"))).rejects.toThrow("port is broken");
   });
 });

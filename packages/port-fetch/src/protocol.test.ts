@@ -12,7 +12,7 @@ const head = {
   id: 1,
   v: PROTOCOL_VERSION,
   method: "GET",
-  url: "http://app.desktop/",
+  url: "http://transport.example/",
   headers: [],
   hasBody: false,
 };

@@ -89,7 +89,7 @@ describe("client: frame and state validation", () => {
   it("rejects with a protocol error when a body chunk arrives before the head, and cancels it on the server", async () => {
     const peer = rawPeer();
     const fetch = createPortFetch(peer.port);
-    const pending = fetch(new Request("http://app.desktop/"));
+    const pending = fetch(new Request("http://transport.example/"));
     await until(() => peer.received.length > 0);
 
     peer.send({ type: "response-chunk", id: 1, chunk: new Uint8Array(1) });
@@ -104,7 +104,7 @@ describe("client: frame and state validation", () => {
   it("rejects a response head the parser refuses (status out of range)", async () => {
     const peer = rawPeer();
     const fetch = createPortFetch(peer.port);
-    const pending = fetch(new Request("http://app.desktop/"));
+    const pending = fetch(new Request("http://transport.example/"));
     await until(() => peer.received.length > 0);
 
     peer.send({ type: "response", id: 1, status: 99, statusText: "", headers: [], hasBody: false });
@@ -116,7 +116,7 @@ describe("client: frame and state validation", () => {
   it("errors the body when a second head arrives for a request that already has one", async () => {
     const peer = rawPeer();
     const fetch = createPortFetch(peer.port);
-    const pending = fetch(new Request("http://app.desktop/"));
+    const pending = fetch(new Request("http://transport.example/"));
     await until(() => peer.received.length > 0);
     const responseHead = { type: "response", id: 1, status: 200, statusText: "", headers: [], hasBody: true };
 
@@ -131,7 +131,7 @@ describe("client: frame and state validation", () => {
   it("errors the body when a chunk is not a Uint8Array", async () => {
     const peer = rawPeer();
     const fetch = createPortFetch(peer.port);
-    const pending = fetch(new Request("http://app.desktop/"));
+    const pending = fetch(new Request("http://transport.example/"));
     await until(() => peer.received.length > 0);
     peer.send({ type: "response", id: 1, status: 200, statusText: "", headers: [], hasBody: true });
     const response = await pending;
@@ -144,7 +144,7 @@ describe("client: frame and state validation", () => {
   it("ignores late and unknown frames silently, nothing thrown", async () => {
     const peer = rawPeer();
     const fetch = createPortFetch(peer.port);
-    const pending = fetch(new Request("http://app.desktop/"));
+    const pending = fetch(new Request("http://transport.example/"));
     await until(() => peer.received.length > 0);
     peer.send({ type: "response", id: 1, status: 204, statusText: "", headers: [], hasBody: false });
     expect((await pending).status).toBe(204);
@@ -166,7 +166,7 @@ describe("client: frame and state validation", () => {
     const peer = rawPeer();
     const fetch = createPortFetch(peer.port, { windowBytes: 4 });
     const body = new Uint8Array(16);
-    void fetch(new Request("http://app.desktop/up", { method: "POST", body })).catch(noop);
+    void fetch(new Request("http://transport.example/up", { method: "POST", body })).catch(noop);
     const sentBytes = () =>
       peer.received.reduce((n, m) => n + (m.type === "request-chunk" ? m.chunk.byteLength : 0), 0);
     await until(() => sentBytes() === 4);
@@ -182,7 +182,7 @@ describe("client: frame and state validation", () => {
   it("sends the protocol version in every head and surfaces a server's protocol error", async () => {
     const peer = rawPeer();
     const fetch = createPortFetch(peer.port);
-    const pending = fetch(new Request("http://app.desktop/"));
+    const pending = fetch(new Request("http://transport.example/"));
     await until(() => peer.received.length > 0);
     expect(peer.received[0]).toMatchObject({ type: "request", v: PROTOCOL_VERSION });
 
@@ -206,7 +206,7 @@ describe("client: frame and state validation", () => {
   it("fails one response that queues more than maxQueuedBytes unread (a sender ignoring flow control)", async () => {
     const peer = rawPeer();
     const fetch = createPortFetch(peer.port, { maxQueuedBytes: 2048 });
-    const pending = fetch(new Request("http://app.desktop/"));
+    const pending = fetch(new Request("http://transport.example/"));
     await until(() => peer.received.length > 0);
     peer.send({ type: "response", id: 1, status: 200, statusText: "", headers: [], hasBody: true });
     const response = await pending;
@@ -225,7 +225,7 @@ function head(id: number, extra: Record<string, unknown> = {}) {
     id,
     v: PROTOCOL_VERSION,
     method: "POST",
-    url: "http://app.desktop/",
+    url: "http://transport.example/",
     headers: [],
     hasBody: true,
     ...extra,
@@ -362,7 +362,7 @@ async function collectUntil(condition: () => boolean, rounds = 50): Promise<bool
 
 /** Fetches `path` and waits until the response has ended (left `pending`), leaving its body unread. */
 async function finished(fetch: PortFetchClient, path: string): Promise<Response> {
-  const response = await fetch(new Request(`http://app.desktop/${path}`));
+  const response = await fetch(new Request(`http://transport.example/${path}`));
   await until(() => fetch.stats().activeRequests === 0);
   return response;
 }
@@ -375,15 +375,15 @@ describe("connection budgets", () => {
       { maxConcurrentRequests: 2 },
     );
 
-    const a = fetch(new Request("http://app.desktop/a"));
-    const b = fetch(new Request("http://app.desktop/b"));
-    await expect(fetch(new Request("http://app.desktop/c"))).rejects.toBeInstanceOf(PortBusyError);
+    const a = fetch(new Request("http://transport.example/a"));
+    const b = fetch(new Request("http://transport.example/b"));
+    await expect(fetch(new Request("http://transport.example/c"))).rejects.toBeInstanceOf(PortBusyError);
     expect(fetch.stats()).toMatchObject({ busyRejections: 1, activeRequests: 2 });
 
     await until(() => releases.length === 2);
     releases[0]();
     expect(await (await a).text()).toBe("ok");
-    const d = fetch(new Request("http://app.desktop/d"));
+    const d = fetch(new Request("http://transport.example/d"));
     await until(() => releases.length === 3);
     releases[1]();
     releases[2]();
@@ -401,9 +401,9 @@ describe("connection budgets", () => {
       { server: { maxConcurrentRequests: 1 } },
     );
 
-    void fetch(new Request("http://app.desktop/a")).catch(noop);
+    void fetch(new Request("http://transport.example/a")).catch(noop);
     await until(() => calls === 1);
-    const err = await fetch(new Request("http://app.desktop/b")).catch((e: unknown) => e);
+    const err = await fetch(new Request("http://transport.example/b")).catch((e: unknown) => e);
 
     expect(err).toBeInstanceOf(RemoteFetchError);
     expect(err).toMatchObject({ code: "busy" });
@@ -419,10 +419,10 @@ describe("connection budgets", () => {
     });
 
     // An unread body keeps 1024 bytes queued: the whole budget.
-    const unread = await fetch(new Request("http://app.desktop/unread"));
+    const unread = await fetch(new Request("http://transport.example/unread"));
     await until(() => fetch.stats().queuedBytes === 1024);
     // A second body queues its window too, then is read slowly.
-    const slow = await fetch(new Request("http://app.desktop/slow"));
+    const slow = await fetch(new Request("http://transport.example/slow"));
     await until(() => fetch.stats().queuedBytes === 2048);
     const reader = slow.body!.getReader();
     let total = 0;
@@ -481,7 +481,7 @@ describe("connection budgets", () => {
       const reader = a.body!.getReader();
       expect((await reader.read()).value).toHaveLength(256);
       // 1792 bytes are still unread: over the budget.
-      await expect(fetch(new Request("http://app.desktop/c"))).rejects.toMatchObject({ budget: "unread" });
+      await expect(fetch(new Request("http://transport.example/c"))).rejects.toMatchObject({ budget: "unread" });
 
       let read = 256;
       for (let chunk = await reader.read(); !chunk.done; chunk = await reader.read()) read += chunk.value.byteLength;
@@ -496,14 +496,14 @@ describe("connection budgets", () => {
     it("admit again as they are cancelled one by one", async () => {
       const { fetch } = connect(() => new Response(new Uint8Array(1024)), { ...options, maxConcurrentRequests: 4 });
       const kept = [await finished(fetch, "a"), await finished(fetch, "b")];
-      await expect(fetch(new Request("http://app.desktop/c"))).rejects.toBeInstanceOf(PortBusyError);
+      await expect(fetch(new Request("http://transport.example/c"))).rejects.toBeInstanceOf(PortBusyError);
 
       // Each cancel makes room for exactly one more finished response.
       for (let round = 0; round < 4; round++) {
         await kept.shift()!.body!.cancel();
         kept.push(await finished(fetch, `next-${round}`));
         expect(fetch.stats().queuedBytes).toBe(2048);
-        await expect(fetch(new Request("http://app.desktop/refused"))).rejects.toBeInstanceOf(PortBusyError);
+        await expect(fetch(new Request("http://transport.example/refused"))).rejects.toBeInstanceOf(PortBusyError);
       }
       await Promise.all(kept.map((response) => response.body!.cancel()));
       expect(fetch.stats()).toMatchObject({ queuedBytes: 0, busyRejections: 5 });
@@ -515,7 +515,7 @@ describe("connection budgets", () => {
       await finished(fetch, "a").then(noop);
       await finished(fetch, "b").then(noop);
       expect(fetch.stats().queuedBytes).toBe(2048);
-      await expect(fetch(new Request("http://app.desktop/refused"))).rejects.toMatchObject({ budget: "unread" });
+      await expect(fetch(new Request("http://transport.example/refused"))).rejects.toMatchObject({ budget: "unread" });
 
       expect(await collectUntil(() => fetch.stats().queuedBytes === 0)).toBe(true);
       const after = await finished(fetch, "after");
@@ -547,11 +547,11 @@ describe("connection budgets", () => {
 
     it("do not include bodies still streaming: a slow reader never blocks new fetches", async () => {
       const { fetch } = connect(() => new Response(new Uint8Array(4096)), { ...options, maxConcurrentRequests: 4 });
-      const a = await fetch(new Request("http://app.desktop/a"));
-      const b = await fetch(new Request("http://app.desktop/b"));
+      const a = await fetch(new Request("http://transport.example/a"));
+      const b = await fetch(new Request("http://transport.example/b"));
       await until(() => fetch.stats().queuedBytes === 2048);
 
-      const c = await fetch(new Request("http://app.desktop/c"));
+      const c = await fetch(new Request("http://transport.example/c"));
       expect((await c.arrayBuffer()).byteLength).toBe(4096);
       expect(fetch.stats().busyRejections).toBe(0);
       await a.body!.cancel();
@@ -570,7 +570,7 @@ describe("connection budgets", () => {
     );
     for (let i = 0; i < 8; i++) {
       const response = await fetch(
-        new Request("http://app.desktop/upload", { method: "POST", body: new Uint8Array(1024) }),
+        new Request("http://transport.example/upload", { method: "POST", body: new Uint8Array(1024) }),
       );
       expect(await response.text()).toBe("ignored");
     }
@@ -584,10 +584,10 @@ describe("connection budgets", () => {
       maxQueuedBytes: 1024,
       server: { windowBytes: 1024, maxChunkBytes: 256 },
     });
-    const unread = await fetch(new Request("http://app.desktop/unread"));
+    const unread = await fetch(new Request("http://transport.example/unread"));
     await until(() => fetch.stats().queuedBytes === 1024);
 
-    const response = await fetch(new Request("http://app.desktop/read"));
+    const response = await fetch(new Request("http://transport.example/read"));
     expect((await response.arrayBuffer()).byteLength).toBe(8192);
     await unread.body!.cancel();
   });
@@ -599,7 +599,7 @@ describe("structured errors", () => {
       throw new TypeError("z".repeat(10_000));
     });
 
-    const err = await fetch(new Request("http://app.desktop/")).catch((e: unknown) => e);
+    const err = await fetch(new Request("http://transport.example/")).catch((e: unknown) => e);
 
     expect(err).toBeInstanceOf(RemoteFetchError);
     expect(err).toMatchObject({ name: "RemoteFetchError", code: "fetch-failed", remoteName: "TypeError" });
@@ -608,7 +608,9 @@ describe("structured errors", () => {
 
   it("uses invalid-status, body-failed and closed where they apply", async () => {
     const invalid = connect(() => Response.error());
-    await expect(invalid.fetch(new Request("http://app.desktop/"))).rejects.toMatchObject({ code: "invalid-status" });
+    await expect(invalid.fetch(new Request("http://transport.example/"))).rejects.toMatchObject({
+      code: "invalid-status",
+    });
 
     const failing = connect(
       () =>
@@ -618,11 +620,11 @@ describe("structured errors", () => {
           }),
         ),
     );
-    const failed = await failing.fetch(new Request("http://app.desktop/"));
+    const failed = await failing.fetch(new Request("http://transport.example/"));
     await expect(failed.text()).rejects.toMatchObject({ code: "body-failed", remoteName: "RangeError" });
 
     const hanging = connect(() => new Promise<Response>(noop));
-    const pending = hanging.fetch(new Request("http://app.desktop/"));
+    const pending = hanging.fetch(new Request("http://transport.example/"));
     await tick();
     hanging.server.close();
     await expect(pending).rejects.toMatchObject({ code: "closed" });
@@ -633,7 +635,7 @@ describe("structured errors", () => {
     const source = new ReadableStream<Uint8Array>({ start: (c) => (fail = (err) => c.error(err)) });
     const { fetch, clientPort } = connect(() => new Promise<Response>(noop));
 
-    const pending = fetch(new Request("http://app.desktop/up", { method: "POST", body: source, duplex: "half" }));
+    const pending = fetch(new Request("http://transport.example/up", { method: "POST", body: source, duplex: "half" }));
     await tick();
     fail(new Error("upload broke"));
 
@@ -649,7 +651,9 @@ describe("tuning options", () => {
       { maxChunkBytes: 300, server: { maxChunkBytes: 256 } },
     );
 
-    const response = await fetch(new Request("http://app.desktop/", { method: "POST", body: new Uint8Array(1000) }));
+    const response = await fetch(
+      new Request("http://transport.example/", { method: "POST", body: new Uint8Array(1000) }),
+    );
     expect((await response.arrayBuffer()).byteLength).toBe(1000);
 
     expect(chunkSizes(clientPort, "request-chunk")).toEqual([300, 300, 300, 100]);
@@ -670,7 +674,7 @@ describe("tuning options", () => {
       { ackCoalesce: { bytes: 1024, delayMs: 1000 } },
     );
 
-    const response = await fetch(new Request("http://app.desktop/"));
+    const response = await fetch(new Request("http://transport.example/"));
     const reader = response.body!.getReader();
     let read = 0;
     for (let i = 0; i < 16; i++) {
@@ -692,7 +696,7 @@ describe("tuning options", () => {
     const { fetch, clientPort } = connect(() => new Response(stream), {
       ackCoalesce: { bytes: 1024 * 1024, delayMs: 20 },
     });
-    const response = await fetch(new Request("http://app.desktop/"));
+    const response = await fetch(new Request("http://transport.example/"));
     const reader = response.body!.getReader();
     const acks = () => clientPort.sent.filter((m) => m.type === "ack");
 
@@ -713,7 +717,7 @@ describe("tuning options", () => {
     const { fetch, clientPort } = connect(() => new Response(stream), {
       ackCoalesce: { bytes: 1024 * 1024, delayMs: 20 },
     });
-    const response = await fetch(new Request("http://app.desktop/"));
+    const response = await fetch(new Request("http://transport.example/"));
     const reader = response.body!.getReader();
     write("x".repeat(100));
     await reader.read();
@@ -732,7 +736,7 @@ describe("tuning options", () => {
     );
 
     const response = await fetch(
-      new Request("http://app.desktop/", { method: "POST", body: new Uint8Array(1024 + 64) }),
+      new Request("http://transport.example/", { method: "POST", body: new Uint8Array(1024 + 64) }),
     );
 
     expect(await response.text()).toBe("1088");
@@ -757,7 +761,7 @@ describe("ackCoalesce timers", () => {
     });
 
     for (let i = 0; i < 20; i++) {
-      const response = await fetch(new Request("http://app.desktop/"));
+      const response = await fetch(new Request("http://transport.example/"));
       expect((await response.text()).length).toBe(4096);
     }
 
@@ -781,7 +785,9 @@ describe("ackCoalesce timers", () => {
       { maxChunkBytes: 128, server: { ackCoalesce: { bytes: 1024 * 1024, delayMs: 10 } } },
     );
 
-    const response = await fetch(new Request("http://app.desktop/", { method: "POST", body: new Uint8Array(300) }));
+    const response = await fetch(
+      new Request("http://transport.example/", { method: "POST", body: new Uint8Array(300) }),
+    );
 
     expect(await response.text()).toBe("300");
     expect(serverPort.sent.filter((m) => m.type === "ack")).toEqual([]);
@@ -792,7 +798,7 @@ describe("ackCoalesce timers", () => {
     const { fetch, clientPort } = connect(() => new Response(stream), {
       ackCoalesce: { bytes: 1024 * 1024, delayMs: 5 },
     });
-    const response = await fetch(new Request("http://app.desktop/"));
+    const response = await fetch(new Request("http://transport.example/"));
     const reader = response.body!.getReader();
     const acks = () => clientPort.sent.filter((m) => m.type === "ack");
 
@@ -815,7 +821,7 @@ describe("stats", () => {
     });
     expect(fetch.stats().framesSent.request).toBe(0);
 
-    const response = await fetch(new Request("http://app.desktop/"));
+    const response = await fetch(new Request("http://transport.example/"));
     const reader = response.body!.getReader();
     for (;;) {
       await tick(5);

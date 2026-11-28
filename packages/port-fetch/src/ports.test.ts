@@ -71,7 +71,7 @@ describe("fromElectronPort", () => {
     servePort(fromElectronPort(serverSide), (request) => new Response(`hello ${new URL(request.url).pathname}`));
     const fetch = createPortFetch(fromElectronPort(clientSide));
 
-    const response = await fetch(new Request("http://app.desktop/page"));
+    const response = await fetch(new Request("http://transport.example/page"));
 
     expect(response.status).toBe(200);
     expect(await response.text()).toBe("hello /page");
@@ -82,7 +82,7 @@ describe("fromElectronPort", () => {
     servePort(fromElectronPort(serverSide), () => new Promise<Response>(() => {}));
     const fetch = createPortFetch(fromElectronPort(clientSide));
 
-    const pending = fetch(new Request("http://app.desktop/slow"));
+    const pending = fetch(new Request("http://transport.example/slow"));
     await new Promise((resolve) => setTimeout(resolve, 10));
     clientSide.close();
 
