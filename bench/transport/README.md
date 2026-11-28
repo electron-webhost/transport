@@ -1,14 +1,16 @@
-# @repo/bench-transport
+# @electron-webhost/bench-transport
 
-Repeatable benchmarks for port-fetch and channel over same-thread ports, worker ports, loopback WebSocket and relay. Each run records environment, revision, runtime versions, CPU/OS, seed and parameters. Raw and package variants use matching workloads. Benchmark runs are separate from workspace unit tests; benchmark harness unit tests validate scheduling, histograms, consumers, counters and lifecycle behavior.
+Repeatable benchmarks for port-fetch and port-socket over same-thread ports, worker ports, loopback WebSocket and relay. Each run records environment, revision, runtime versions, CPU/OS, seed and parameters. Raw and package variants use matching workloads. Benchmark runs are separate from workspace unit tests; benchmark harness unit tests validate scheduling, histograms, consumers, counters and lifecycle behavior.
 
 ```bash
-pnpm bench:transport --suite smoke
-pnpm bench:transport --suite full --link worker --case terminal --variant package --repeat 5 --out results/terminal-worker.json
-pnpm --filter @repo/bench-transport compare results/baseline.json results/candidate.json
+pnpm bench --suite smoke
+pnpm bench --suite full --link worker --case terminal --variant package --repeat 5 --out results/terminal-worker.json
+pnpm --filter @electron-webhost/bench-transport compare results/baseline.json results/candidate.json
 ```
 
-Use CLI help for the available package options, WebSocket receiver type, credit/ACK batching and case filters. Disable DevTools, logging and profiling during formal measurement; profile in a separate run. WebSocket compression is disabled and links are plaintext loopback; TLS, real networks and compression are different experiments.
+Run commands from the repository root. The workspace builds both packages before a benchmark; workers and child processes import their published ESM entries. Relative output paths resolve under `bench/transport/`.
+
+The smoke suite runs the terminal and 4 KiB JSON fetch cases across their supported links and variants, with 250 ms of warmup and 750 ms of measurement per run. The full suite uses every case, with 10 seconds of warmup and 60 seconds of measurement. Use `pnpm bench --help` for the available package options, WebSocket receiver type, credit/ACK batching and case filters. Disable DevTools, logging and profiling during formal measurement; profile in a separate run. WebSocket compression is disabled and links are plaintext loopback; TLS, real networks and compression are different experiments.
 
 ## Model
 
@@ -18,7 +20,7 @@ Warmup, measurement and drain are distinct windows. Latency is measured from int
 
 ## Metrics
 
-Goodput measures actual consumption in the peer's measurement window, not send return, socket callbacks or drain completion. Slow-consumer cases use peer close reports when appropriate. Compare repeated medians by link/case/variant; interleave baseline/candidate runs. Five-second smoke runs can have too few samples for meaningful p99.
+Goodput measures actual consumption in the peer's measurement window, not send return, socket callbacks or drain completion. Slow-consumer cases use peer close reports when appropriate. Compare repeated medians by link/case/variant; interleave baseline/candidate runs. Smoke runs check connectivity and collect too few samples for a meaningful p99.
 
 Backlog distinguishes in-flight bytes from end-to-end schedule lag. Use sender-clock clearedAfterMs for recovery, rather than only peer queue-empty timing. Slow consumers can constrain goodput to their rate while intended-time latency grows; inspect RPC latency and backlog alongside throughput.
 
@@ -30,4 +32,4 @@ Node Request/AbortSignal lifetimes and V8 heap policy can create large temporary
 
 ## Implementation
 
-`cli.ts` creates the run matrix and fresh processes; `run-one.ts` executes one run. `workload.ts`, `scheduler.ts` and `histogram.ts` define seeded loads, intended/send/completion timing and distributions. `metrics.ts` samples resource use. `consumer.ts`, `producer.ts`, `peer.ts` and `backlog.ts` implement bounded consumption and reports. `fetch.ts` covers request/response workloads; `endpoint.ts` normalizes raw and package transports; `links/` contains concrete links. `stats.ts` reduces counters by window and `compare.ts` compares saved results.
+`cli.ts` creates the run matrix and fresh processes; `run-one.ts` executes one run. `workload.ts`, `scheduler.ts` and `histogram.ts` define seeded loads, intended/send/completion timing and distributions. `metrics.ts` samples resource use. `consumer.ts`, `producer.ts`, `peer.ts` and `backlog.ts` implement bounded consumption and reports. `fetch.ts` covers request/response workloads; `endpoint.ts` wraps raw transports and the package’s `PortSocket` interface; `links/` contains concrete links. `stats.ts` reduces counters by window and `compare.ts` compares saved results.

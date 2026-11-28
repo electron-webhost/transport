@@ -1,19 +1,58 @@
-# @repo/port-fetch
+# @electron-webhost/port-fetch
 
-Request/Response transport over message ports, independent of Electron. A client multiplexes requests while `servePort` adapts a standard request handler. Headers, status and bidirectional body streams cross the port. Responses become available at headers rather than after buffering the body. Node worker_threads ports support tests; Electron uses structural adapters.
+Stream Fetch requests and responses over a message port, independently of Electron. Use a Node `worker_threads` port, an Electron `MessagePortMain` with its structural adapter, or a DOM `MessagePort` adapted to the exported `Port` interface. For WebSocket transport, use [port-socket](https://github.com/electron-webhost/transport/tree/main/packages/port-socket).
+
+## Install
+
+```sh
+npm install @electron-webhost/port-fetch
+```
+
+The package ships ESM and TypeScript declarations and has no runtime dependencies or Electron peer dependency. Node 22 is the supported minimum. Older versions may work but are not tested. For TypeScript consumers, include Node declarations (`@types/node`) for the `worker_threads` adapter.
+
+## Serve and fetch
 
 ```ts
-import { createPortFetch, fromNodePort, servePort } from "@repo/port-fetch";
+import { MessageChannel } from "node:worker_threads";
 
-// Server side (the utility process): serve a Hono app.
-const server = servePort(fromNodePort(port2), (request) => app.fetch(request), { windowBytes });
-server.close(); // aborts in-flight requests (the client gets code "closed") and stops listening
-server.stats(); // counters for this side
+import { createPortFetch, fromNodePort, servePort } from "@electron-webhost/port-fetch";
 
-// Client side (the main process): a fetch that goes over the port.
-const fetch = createPortFetch(fromNodePort(port1), { windowBytes, timeoutMs });
-const response = await fetch(new Request("http://app.desktop/chat/42"));
-fetch.stats(); // counters for this side
+const { port1, port2 } = new MessageChannel();
+const server = servePort(fromNodePort(port2), (request) => new Response(new URL(request.url).pathname));
+const fetch = createPortFetch(fromNodePort(port1), { headersTimeoutMs: 5000 });
+try {
+  const response = await fetch(new Request("https://transport.example/chat/42"));
+  console.log(await response.text()); // /chat/42
+} finally {
+  server.close();
+  port1.close();
+  port2.close();
+}
+```
+
+`createPortFetch(port, options?)` returns a function taking a `Request` and resolving to a `Response` at headers. `servePort(port, handler, options?)` calls the handler once per request. `fetch.stats()` and `server.stats()` return snapshots. `server.close()` stops listening and fails in-flight requests with the remote code `closed`. The owner closes the underlying ports.
+
+For a DOM port, wrap its event shape and preserve the unsubscribe functions:
+
+```ts
+import type { Port } from "@electron-webhost/port-fetch";
+
+function fromDomPort(port: MessagePort): Port {
+  return {
+    postMessage: (frame) => port.postMessage(frame),
+    onMessage(handler) {
+      const listener = (event: MessageEvent) => handler(event.data);
+      port.addEventListener("message", listener);
+      return () => port.removeEventListener("message", listener);
+    },
+    onClose(handler) {
+      port.addEventListener("close", handler);
+      return () => port.removeEventListener("close", handler);
+    },
+    start: () => port.start(),
+    close: () => port.close(),
+  };
+}
 ```
 
 ## Protocol and failure behavior
@@ -36,10 +75,12 @@ Adapters handle event shape and start semantics. Electron utility ports are tran
 
 Protocol version is 1; absent request v means 1. Headers are arrays of pairs preserving repeated Set-Cookie. Messages are request, request-chunk, request-end, response, response-chunk, response-end, ack, cancel and error, all keyed by a nonnegative safe-integer ID. Unknown frames/invalid IDs are ignored and counted. Known malformed or wrong-direction frames fail only the matching live request. Late frames for completed requests are ignored. Validate duplicate headers/end frames, body-before-headers and body contradicting hasBody. Excess ACKs clamp to outstanding bytes.
 
-Limits are 256 header pairs totaling 64 KiB, status 200–599, method length 1–64, URL at most 64 KiB, boolean hasBody, real Uint8Array chunks and nonnegative safe-integer byte counts. Error reason/message truncate to 2 KiB, code to 64 characters and name to 128. Error codes include busy, protocol, fetch-failed, invalid-status, body-failed and closed; unknown codes pass through as strings. Errors contain no remote stack.
+Limits are 256 header pairs totaling 65,536 UTF-16 code units, status 200–599, status text up to 1,024 code units, method length 1–64, URL at most 65,536 code units, boolean hasBody, real Uint8Array chunks and nonnegative safe-integer byte counts. Error reason/message truncate to 2,048 code units, code to 64 characters and name to 128. Error codes include busy, protocol, fetch-failed, invalid-status, body-failed and closed; unknown codes pass through as strings. Errors contain no remote stack.
 
 Concurrent requests default to 256 on each end with no waiting queue. Count until response end/failure, not until the caller consumes all bytes. Queued unread bytes default to 8 MiB per connection. Above that budget, backlogged bodies withhold ACKs; bodies consumed promptly continue acknowledging. One body exceeding the budget violates flow control. Sender window must not exceed receiver maxQueuedBytes.
 
 Completed unread responses no longer count as concurrent requests, so the client also rejects new fetches with budget unread when their retained bytes exceed maxQueuedBytes. Reading/canceling returns budget immediately. A FinalizationRegistry, where available, reclaims abandoned completed streams' accounting without canceling requests; do not rely on collection timing. Streaming bodies use ACK bounds instead. Client unread bytes are bounded by maxQueuedBytes plus maxConcurrentRequests times the peer window; server uploads are discarded after completed responses.
 
 Window defaults to 1 MiB and maxChunkBytes defaults to the window. Larger chunks split. ACK follows consumption rather than arrival. Port-fetch ackCoalesce uses `{ bytes, delayMs }` and a single timer per connection, not per body; it has no frame-count option. Completed/terminated senders discard pending ACKs. Every termination cancels upstream reads, releases reader locks/credit, clears timers/listeners and settles once, including early responses during upload. GET/HEAD never carry a body. Stats report frame types, ignored/invalid frames, protocol errors, bytes, ACK coalescing/clamping/withholding, credit waits, current/peak queues, requests and busy rejections.
+
+The [shared transport contract](https://github.com/electron-webhost/transport/blob/main/docs/spec.md) also ships in the package as `dist/spec.md`.
