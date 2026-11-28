@@ -5,29 +5,29 @@ import { MessageChannel } from "node:worker_threads";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { WebSocket as WsSocket, WebSocketServer } from "ws";
 
+import { socketFromPort, fromNodePort } from "./message-port.ts";
+import { relay } from "./relay.ts";
 import {
-  type Channel,
-  type ChannelCloseInfo,
+  type PortSocket,
+  type PortSocketCloseInfo,
   CLOSE_CODES,
   frameBytes,
   MAX_CLOSE_REASON_BYTES,
   normalizeCloseReason,
   opened,
-} from "./channel.ts";
-import { channelFromPort, fromNodePort } from "./message-port.ts";
-import { relay } from "./relay.ts";
+} from "./socket.ts";
 import {
-  channelFromWebSocket,
+  socketFromWebSocket,
   CREDIT_SUBPROTOCOL,
   sendableCloseCode,
-  type WebSocketChannelOptions,
+  type FromWebSocketOptions,
   type WebSocketLike,
 } from "./web-socket.ts";
 
 /** A connected pair, and a way to kill `b`'s transport without a close frame. */
 interface Pair {
-  a: Channel;
-  b: Channel;
+  a: PortSocket;
+  b: PortSocket;
   breakB: () => void;
 }
 
@@ -40,17 +40,17 @@ const tick = (ms = 20) => new Promise((resolve) => setTimeout(resolve, ms));
 const bytes = (...values: number[]) => new Uint8Array(values);
 
 async function portPair(windowBytes = 1024 * 1024): Promise<Pair> {
-  const channel = new MessageChannel();
-  const a = channelFromPort(fromNodePort(channel.port1), { windowBytes });
-  const b = channelFromPort(fromNodePort(channel.port2), { windowBytes });
+  const ports = new MessageChannel();
+  const a = socketFromPort(fromNodePort(ports.port1), { windowBytes });
+  const b = socketFromPort(fromNodePort(ports.port2), { windowBytes });
   cleanups.push(() => {
     a.close();
     b.close();
-    channel.port1.close();
-    channel.port2.close();
+    ports.port1.close();
+    ports.port2.close();
   });
   await Promise.all([opened(a), opened(b)]);
-  return { a, b, breakB: () => channel.port2.close() };
+  return { a, b, breakB: () => ports.port2.close() };
 }
 
 /**
@@ -58,25 +58,22 @@ async function portPair(windowBytes = 1024 * 1024): Promise<Pair> {
  * drain), or with `ws: true` a `ws` client, and both sides use `ws`'s send callback. With
  * `credit: true` the client offers `CREDIT_SUBPROTOCOL` and the server selects it.
  */
-async function webSocketPair(
-  options: WebSocketChannelOptions = {},
-  { ws = false, credit = false } = {},
-): Promise<Pair> {
+async function webSocketPair(options: FromWebSocketOptions = {}, { ws = false, credit = false } = {}): Promise<Pair> {
   const server = new WebSocketServer({
     port: 0,
     host: "127.0.0.1",
     handleProtocols: (protocols) => (protocols.has(CREDIT_SUBPROTOCOL) ? CREDIT_SUBPROTOCOL : false),
   });
-  await new Promise<void>((resolve) => server.once("listening", resolve));
+  await once(server, "listening");
   const address = server.address();
   if (typeof address !== "object" || address === null) throw new Error("The test server has no address");
   const serverSocket = new Promise<WebSocketLike>((resolve) => server.once("connection", (socket) => resolve(socket)));
   const url = `ws://127.0.0.1:${address.port}`;
   const protocols = credit ? [CREDIT_SUBPROTOCOL] : [];
   const a = ws
-    ? channelFromWebSocket(new WsSocket(url, protocols), { ...options, sendWithCallback: true })
-    : channelFromWebSocket(new WebSocket(url, protocols), options);
-  const b = channelFromWebSocket(await serverSocket, ws ? { ...options, sendWithCallback: true } : options);
+    ? socketFromWebSocket(new WsSocket(url, protocols), { ...options, sendWithCallback: true })
+    : socketFromWebSocket(new WebSocket(url, protocols), options);
+  const b = socketFromWebSocket(await serverSocket, ws ? { ...options, sendWithCallback: true } : options);
   cleanups.push(
     () =>
       new Promise<void>((resolve) => {
@@ -94,16 +91,16 @@ async function webSocketPair(
   };
 }
 
-function received(channel: Channel): (string | Uint8Array)[] {
+function received(socket: PortSocket): (string | Uint8Array)[] {
   const frames: (string | Uint8Array)[] = [];
-  channel.onMessage((data) => {
+  socket.onMessage((data) => {
     frames.push(data);
   });
   return frames;
 }
 
-function closeInfo(channel: Channel): Promise<ChannelCloseInfo> {
-  return new Promise((resolve) => channel.onClose(resolve));
+function closeInfo(socket: PortSocket): Promise<PortSocketCloseInfo> {
+  return new Promise((resolve) => socket.onClose(resolve));
 }
 
 /** The frame as bytes; fails the test if it was a string. */
@@ -118,7 +115,7 @@ describe.each([
   ["WebSocket (ws on both sides, send callback)", () => webSocketPair({}, { ws: true })],
   ["WebSocket with credit", () => webSocketPair({}, { credit: true })],
   ["WebSocket with credit (ws on both sides)", () => webSocketPair({}, { ws: true, credit: true })],
-] as const)("Channel over %s", (_name, connect) => {
+] as const)("PortSocket over %s", (_name, connect) => {
   it("delivers strings and bytes in order, bytes as Uint8Array", async () => {
     const { a, b } = await connect();
     const frames = received(b);
@@ -187,7 +184,7 @@ describe.each([
   });
 });
 
-describe("Channel over MessagePort: flow control", () => {
+describe("PortSocket over MessagePort: flow control", () => {
   it("keeps the sender's outstanding bytes within the window when the consumer is slow", async () => {
     const windowBytes = 4096;
     const { a, b } = await portPair(windowBytes);
@@ -213,22 +210,22 @@ describe("Channel over MessagePort: flow control", () => {
     expect(a.bufferedAmount).toBe(0);
   });
 
-  it("closes a silent channel at the idle timeout, and keeps a live one open", async () => {
-    const channel = new MessageChannel();
+  it("closes a silent socket at the idle timeout, and keeps a live one open", async () => {
+    const ports = new MessageChannel();
     cleanups.push(() => {
-      channel.port1.close();
-      channel.port2.close();
+      ports.port1.close();
+      ports.port2.close();
     });
     // Nobody ever answers on port2: no `open`, no pongs.
-    const silent = channelFromPort(fromNodePort(channel.port1), { idleTimeoutMs: 60 });
+    const silent = socketFromPort(fromNodePort(ports.port1), { idleTimeoutMs: 60 });
     const info = await closeInfo(silent);
     expect(info.code).toBe(CLOSE_CODES.idleTimeout);
     expect(info.error).toBeInstanceOf(Error);
 
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval"] });
     const live = new MessageChannel();
-    const a = channelFromPort(fromNodePort(live.port1), { idleTimeoutMs: 60 });
-    const b = channelFromPort(fromNodePort(live.port2), { idleTimeoutMs: 60 });
+    const a = socketFromPort(fromNodePort(live.port1), { idleTimeoutMs: 60 });
+    const b = socketFromPort(fromNodePort(live.port2), { idleTimeoutMs: 60 });
     try {
       await Promise.all([opened(a), opened(b)]);
       // Advance each heartbeat only after both real ports have received a frame.
@@ -298,7 +295,7 @@ describe("relay", () => {
     expect(maxOutstanding).toBeLessThanOrEqual(windowBytes + 1024);
   });
 
-  it("closes both channels when the relay is closed", async () => {
+  it("closes both sockets when the relay is closed", async () => {
     const left = await portPair();
     const right = await portPair();
     const link = relay(left.b, right.a);
@@ -313,22 +310,22 @@ describe("relay", () => {
   });
 });
 
-/** A port channel whose peer is created later (or never): still `connecting`. */
+/** A port socket whose peer is created later (or never): still `connecting`. */
 function unopenedPortPair(windowBytes = 1024 * 1024) {
-  const channel = new MessageChannel();
-  const a = channelFromPort(fromNodePort(channel.port1), { windowBytes });
+  const ports = new MessageChannel();
+  const a = socketFromPort(fromNodePort(ports.port1), { windowBytes });
   cleanups.push(() => {
-    channel.port1.close();
-    channel.port2.close();
+    ports.port1.close();
+    ports.port2.close();
   });
   return {
     a,
     openPeer: () => {
-      const b = channelFromPort(fromNodePort(channel.port2), { windowBytes });
+      const b = socketFromPort(fromNodePort(ports.port2), { windowBytes });
       cleanups.push(() => b.close());
       return b;
     },
-    killPeer: () => channel.port2.close(),
+    killPeer: () => ports.port2.close(),
   };
 }
 
@@ -403,7 +400,7 @@ describe("relay: connection setup", () => {
     expect(right.a.state).toBe("closed");
   });
 
-  it("closes the other side at once when given a channel that is already closed", async () => {
+  it("closes the other side at once when given a socket that is already closed", async () => {
     const left = await portPair();
     const right = await portPair();
     left.a.close(4001, "closed before the relay");
@@ -554,7 +551,7 @@ describe("relay: WebSocket source to a slow port consumer", () => {
   it("closes a socket that cannot pause with the overloaded code when the consumer falls too far behind", async () => {
     const maxPendingBytes = 8 * 1024;
     const server = new WebSocketServer({ port: 0, host: "127.0.0.1" });
-    await new Promise<void>((resolve) => server.once("listening", resolve));
+    await once(server, "listening");
     const address = server.address();
     if (typeof address !== "object" || address === null) throw new Error("The test server has no address");
     cleanups.push(
@@ -586,7 +583,7 @@ describe("relay: WebSocket source to a slow port consumer", () => {
       addEventListener: serverSocket.addEventListener.bind(serverSocket),
       removeEventListener: serverSocket.removeEventListener.bind(serverSocket),
     };
-    const receiver = channelFromWebSocket(standardLike, { maxPendingBytes });
+    const receiver = socketFromWebSocket(standardLike, { maxPendingBytes });
     const closed = closeInfo(receiver);
     // What the overloaded sender is told.
     const senderClosed = new Promise<{ code: number; reason: string }>((resolve) =>

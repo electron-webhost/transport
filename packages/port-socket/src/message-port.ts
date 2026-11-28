@@ -1,10 +1,12 @@
 import type { MessagePort as NodeMessagePort } from "node:worker_threads";
 
+import { type FlowControlOptions, SendWindow } from "./flow-control.ts";
+import { checkInteger, checkMs, snapshot } from "./options.ts";
 import {
-  type Channel,
-  type ChannelCloseInfo,
-  type ChannelState,
-  type ChannelStats,
+  type PortSocket,
+  type PortSocketCloseInfo,
+  type PortSocketState,
+  type PortSocketStats,
   CLOSE_CODES,
   DRAINED,
   emptyStats,
@@ -13,9 +15,7 @@ import {
   isCloseCode,
   type MessageHandler,
   normalizeCloseReason,
-} from "./channel.ts";
-import { type FlowControlOptions, SendWindow } from "./flow-control.ts";
-import { checkInteger, checkMs, snapshot } from "./options.ts";
+} from "./socket.ts";
 
 /**
  * The port frame protocol's major version, carried in the `open` frame. A peer announcing another
@@ -24,14 +24,14 @@ import { checkInteger, checkMs, snapshot } from "./options.ts";
 export const PROTOCOL_VERSION = 1;
 
 /**
- * The frames a port channel exchanges. Both sides send `open` first (with the protocol version and
+ * The frames a port socket exchanges. Both sides send `open` first (with the protocol version and
  * optional capabilities) and are open once they have the other's. `data` carries one message with
  * its byte count; the receiver answers `ack` once its handlers took it (see flow-control.ts), one
- * `ack` possibly covering several frames (`ackCoalesce`). `close` ends the channel from either side.
+ * `ack` possibly covering several frames (`ackCoalesce`). `close` ends the socket from either side.
  * `ping`/`pong` keep an idle timeout from firing. Binary payloads are structured-cloned by the port.
  *
  * Every received frame is validated (`isPortFrame`): a malformed known frame, `data` or `ack` before
- * `open`, or another protocol version closes the channel with `CLOSE_CODES.protocolError` (1002).
+ * `open`, or another protocol version closes the socket with `CLOSE_CODES.protocolError` (1002).
  * Objects with an unknown `t`, and anything that is not an object with a string `t`, are ignored.
  */
 export type PortFrame =
@@ -51,9 +51,9 @@ export interface PortLike {
   close(): void;
 }
 
-export interface PortChannelOptions extends FlowControlOptions {
+export interface MessagePortSocketOptions extends FlowControlOptions {
   /**
-   * Close the channel when no frame arrived for this long. Pings go out at a third of it so a live
+   * Close the socket when no frame arrived for this long. Pings go out at a third of it so a live
    * peer keeps resetting the clock. Off by default.
    */
   idleTimeoutMs?: number;
@@ -79,18 +79,18 @@ export interface AckCoalesceOptions {
   delayMs?: number;
 }
 
-/** A port channel: a `Channel` plus what the peer announced in its `open` frame. */
-export interface PortChannel extends Channel {
+/** A port socket: a `PortSocket` plus what the peer announced in its `open` frame. */
+export interface MessagePortSocket extends PortSocket {
   /** The peer's `caps` from its `open` frame, frozen; `{}` until open and when the peer sent none. */
   readonly peerCapabilities: Readonly<Record<string, unknown>>;
 }
 
 /**
- * A `Channel` over a message port: Node's `MessagePort`, the DOM's, or Electron's `MessagePortMain`.
+ * A `PortSocket` over a message port: Node's `MessagePort`, the DOM's, or Electron's `MessagePortMain`.
  * Throws a `RangeError` (or `TypeError`) for nonsensical options before touching the port.
  */
-export function channelFromPort(port: PortLike, options: PortChannelOptions = {}): PortChannel {
-  return new PortChannelImpl(port, options);
+export function socketFromPort(port: PortLike, options: MessagePortSocketOptions = {}): MessagePortSocket {
+  return new PortSocketImpl(port, options);
 }
 
 /** Node `worker_threads` ports deliver the data itself to `message` listeners. */
@@ -179,7 +179,7 @@ interface AckCoalesce {
   delayMs: number;
 }
 
-function resolveOptions(options: PortChannelOptions): {
+function resolveOptions(options: MessagePortSocketOptions): {
   idleTimeoutMs: number | undefined;
   capabilities: Record<string, unknown> | undefined;
   ackCoalesce: AckCoalesce | undefined;
@@ -202,15 +202,15 @@ function resolveOptions(options: PortChannelOptions): {
   return { idleTimeoutMs: options.idleTimeoutMs, capabilities, ackCoalesce };
 }
 
-class PortChannelImpl implements PortChannel {
-  state: ChannelState = "connecting";
+class PortSocketImpl implements MessagePortSocket {
+  state: PortSocketState = "connecting";
   everOpened = false;
   peerCapabilities = NO_CAPABILITIES;
   readonly #port: PortLike;
   readonly #window: SendWindow;
   readonly #open = new Handlers<[]>();
   readonly #message = new Handlers<Parameters<MessageHandler>>();
-  readonly #closed = new Handlers<[ChannelCloseInfo]>();
+  readonly #closed = new Handlers<[PortSocketCloseInfo]>();
   readonly #unsubscribe: (() => void)[] = [];
   readonly #idleTimeoutMs: number | undefined;
   readonly #coalesce: AckCoalesce | undefined;
@@ -221,7 +221,7 @@ class PortChannelImpl implements PortChannel {
   #pendingAckBytes = 0;
   #pendingAckFrames = 0;
 
-  constructor(port: PortLike, options: PortChannelOptions) {
+  constructor(port: PortLike, options: MessagePortSocketOptions) {
     const { idleTimeoutMs, capabilities, ackCoalesce } = resolveOptions(options);
     this.#window = new SendWindow(options);
     this.#port = port;
@@ -245,7 +245,7 @@ class PortChannelImpl implements PortChannel {
   }
 
   send(data: string | Uint8Array): void {
-    if (this.state === "closing" || this.state === "closed") throw new Error("The channel is closed");
+    if (this.state === "closing" || this.state === "closed") throw new Error("The socket is closed");
     const bytes = frameBytes(data);
     this.#window.sent(bytes);
     this.#stats.framesSent++;
@@ -277,11 +277,11 @@ class PortChannelImpl implements PortChannel {
     return this.#message.add(handler);
   }
 
-  onClose(handler: (info: ChannelCloseInfo) => void): () => void {
+  onClose(handler: (info: PortSocketCloseInfo) => void): () => void {
     return this.#closed.add(handler);
   }
 
-  stats(): ChannelStats {
+  stats(): PortSocketStats {
     return snapshot({ ...this.#stats, drainWaitMs: this.#window.waitedMs });
   }
 
@@ -420,7 +420,7 @@ class PortChannelImpl implements PortChannel {
       // oxlint-disable-next-line unicorn/require-post-message-target-origin -- a message port, not a window
       this.#port.postMessage(frame);
     } catch {
-      // Closed underneath us; the port's close event finishes the channel.
+      // Closed underneath us; the port's close event finishes the socket.
     }
   }
 
@@ -442,7 +442,7 @@ class PortChannelImpl implements PortChannel {
     unref(this.#idleTimer);
   }
 
-  #finish(info: ChannelCloseInfo): void {
+  #finish(info: PortSocketCloseInfo): void {
     if (this.state === "closed") return;
     this.state = "closed";
     clearTimeout(this.#idleTimer);

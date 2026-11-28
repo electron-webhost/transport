@@ -1,8 +1,11 @@
+import { DEFAULT_WINDOW_BYTES, SendWindow } from "./flow-control.ts";
+import type { AckCoalesceOptions } from "./message-port.ts";
+import { checkInteger, checkMs, now, snapshot } from "./options.ts";
 import {
-  type Channel,
-  type ChannelCloseInfo,
-  type ChannelState,
-  type ChannelStats,
+  type PortSocket,
+  type PortSocketCloseInfo,
+  type PortSocketState,
+  type PortSocketStats,
   CLOSE_CODES,
   DRAINED,
   emptyStats,
@@ -11,21 +14,18 @@ import {
   type MessageHandler,
   normalizeCloseReason,
   utf8Length,
-} from "./channel.ts";
-import { DEFAULT_WINDOW_BYTES, SendWindow } from "./flow-control.ts";
-import type { AckCoalesceOptions } from "./message-port.ts";
-import { checkInteger, checkMs, now, snapshot } from "./options.ts";
+} from "./socket.ts";
 
 /**
- * The WebSocket subprotocol that switches a WebSocket channel to end-to-end credit (see
- * `WebSocketChannelOptions.credit`). The client offers it (`new WebSocket(url, [CREDIT_SUBPROTOCOL])`),
- * the server selects it (`ws`: `handleProtocols`); a channel whose socket negotiated it speaks the
+ * The WebSocket subprotocol that switches a WebSocket adapter to end-to-end credit (see
+ * `FromWebSocketOptions.credit`). The client offers it (`new WebSocket(url, [CREDIT_SUBPROTOCOL])`),
+ * the server selects it (`ws`: `handleProtocols`); an adapter whose WebSocket negotiated it speaks the
  * credit protocol, any other socket stays plain. Offer it only to servers that speak it: a client
  * (browser, Node's `WebSocket`, `ws`) fails the handshake when the server selects none, and `ws`'s
- * server without `handleProtocols` selects the first one offered whether or not its channel speaks
+ * server without `handleProtocols` selects the first one offered whether or not its socket speaks
  * it. So deploy servers before clients, and never offer it to an external gateway.
  */
-export const CREDIT_SUBPROTOCOL = "repo-channel.credit.v1";
+export const CREDIT_SUBPROTOCOL = "port-socket.credit.v1";
 
 /** Version in the credit `open` control message; a peer announcing another one is a protocol error. */
 export const CREDIT_PROTOCOL_VERSION = 1;
@@ -39,7 +39,7 @@ export const CREDIT_PROTOCOL_VERSION = 1;
 export const MAX_CONTROL_MESSAGE_BYTES = 1024;
 
 /**
- * What `channelFromWebSocket()` needs of a socket: the browser `WebSocket`, Node's global one, and
+ * What `socketFromWebSocket()` needs of a socket: the browser `WebSocket`, Node's global one, and
  * the `ws` package's (server side included) all have it.
  */
 export interface WebSocketLike {
@@ -67,7 +67,7 @@ export interface WebSocketLike {
   resume?(): void;
 }
 
-export interface WebSocketChannelOptions {
+export interface FromWebSocketOptions {
   /**
    * `whenDrained()` resolves once `bufferedAmount` is at or below this.
    *
@@ -81,7 +81,7 @@ export interface WebSocketChannelOptions {
   lowWaterBytes?: number;
   /**
    * How often `whenDrained()` re-checks `bufferedAmount` while someone waits; sockets have no drain
-   * event. One timer per channel serves every waiter and runs only while there are waiters.
+   * event. One timer per socket serves every waiter and runs only while there are waiters.
    * Defaults to 5 ms.
    */
   drainPollMs?: number;
@@ -90,7 +90,7 @@ export interface WebSocketChannelOptions {
    * write completes instead of polling; polling resumes only if no write is in flight and the
    * buffer is still above the low-water mark. Opt-in, never guessed from the socket's shape: pass
    * `true` only for a socket that calls `callback` once for every write, success or failure (a `ws`
-   * socket does); a socket that ignores it would leave `whenDrained()` waiting until the channel
+   * socket does); a socket that ignores it would leave `whenDrained()` waiting until the socket
    * closes. Defaults to `false`: the shared poll, which works with any socket.
    */
   sendWithCallback?: boolean;
@@ -111,7 +111,7 @@ export interface WebSocketChannelOptions {
    * resumes once both counts are at or below half their limit, and any other socket is closed with
    * `CLOSE_CODES.overloaded`. In credit mode reaching it always closes with
    * `CLOSE_CODES.overloaded`, pausable socket or not: pausing would also stop the peer's
-   * acknowledgements, and a handler waiting for its own `whenDrained()` would hang the channel.
+   * acknowledgements, and a handler waiting for its own `whenDrained()` would hang the socket.
    * Bytes alone cannot bound this: an empty message counts 0 bytes everywhere, on the wire and in
    * credit, yet each pending one costs memory. Credit does not raise it (credit counts bytes), so a
    * peer within its credit can reach it with messages averaging under `windowBytes /
@@ -119,9 +119,9 @@ export interface WebSocketChannelOptions {
    */
   maxPendingFrames?: number;
   /**
-   * Largest message accepted: a received message bigger than this closes the channel with
+   * Largest message accepted: a received message bigger than this closes the socket with
    * `CLOSE_CODES.messageTooBig` (1009; 4009 on the wire) without delivering it. Default: none.
-   * It bounds what one message makes the channel hold; the socket itself may still have buffered
+   * It bounds what one message makes the adapter hold; the underlying WebSocket may still have buffered
    * the message, so pair it with the server-side limit (`ws`: `maxPayload`) for a strict bound.
    * Application messages only: credit control messages have their own `MAX_CONTROL_MESSAGE_BYTES`.
    */
@@ -214,18 +214,18 @@ function parseControl(text: string): CreditControl | undefined {
 }
 
 /**
- * A `Channel` over a WebSocket, plain unless the socket negotiated `CREDIT_SUBPROTOCOL`.
+ * A `PortSocket` over a WebSocket, plain unless the socket negotiated `CREDIT_SUBPROTOCOL`.
  *
  * Plain mode: there is no handshake of its own: the socket's `open` is the handshake, and an
  * application-level hello (protocol version, capabilities, authentication result) for a gateway
- * belongs to the protocol running above the channel, so a relay forwards it like any other message.
+ * belongs to the protocol running above the socket, so a relay forwards it like any other message.
  * Sending: backpressure is the socket's own `bufferedAmount` (bytes not yet handed to the network);
  * no acknowledgements are exchanged.
  *
- * Credit mode: each side sends an `open` control message with its receive window and the channel
+ * Credit mode: each side sends an `open` control message with its receive window and the socket
  * opens once the peer's arrives; received messages are acknowledged once their handlers settled,
  * and `bufferedAmount`/`whenDrained()` follow the peer's acknowledgements (see `credit`). Control
- * messages are capped at `MAX_CONTROL_MESSAGE_BYTES`; a malformed one fails the channel with
+ * messages are capped at `MAX_CONTROL_MESSAGE_BYTES`; a malformed one fails the socket with
  * `CLOSE_CODES.protocolError` and an `error`, and nothing received after it is delivered.
  *
  * Receiving, both modes: a handler that returns a promise keeps the frame "pending" until it
@@ -235,7 +235,7 @@ function parseControl(text: string): CreditControl | undefined {
  * `CLOSE_CODES.overloaded`, since the alternative is unbounded memory. Servers keep connections
  * alive with protocol-level pings, so no heartbeat is added here.
  */
-export function channelFromWebSocket(socket: WebSocketLike, options: WebSocketChannelOptions = {}): Channel {
+export function socketFromWebSocket(socket: WebSocketLike, options: FromWebSocketOptions = {}): PortSocket {
   checkInteger("lowWaterBytes", options.lowWaterBytes, 0);
   checkMs("drainPollMs", options.drainPollMs, { positive: true });
   checkInteger("maxPendingBytes", options.maxPendingBytes, 1);
@@ -244,7 +244,7 @@ export function channelFromWebSocket(socket: WebSocketLike, options: WebSocketCh
   if (options.sendWithCallback !== undefined && typeof options.sendWithCallback !== "boolean") {
     throw new TypeError("sendWithCallback must be a boolean");
   }
-  return new WebSocketChannel(socket, options, resolveCredit(options.credit));
+  return new WebSocketAdapter(socket, options, resolveCredit(options.credit));
 }
 
 /**
@@ -267,7 +267,7 @@ const CONNECTING = 0;
 const OPEN = 1;
 const CLOSING = 2;
 
-class WebSocketChannel implements Channel {
+class WebSocketAdapter implements PortSocket {
   readonly #socket: WebSocketLike;
   readonly #lowWaterBytes: number;
   /** `lowWaterBytes` as the application passed it: in credit mode, unset means half the peer's window. */
@@ -275,7 +275,7 @@ class WebSocketChannel implements Channel {
   readonly #drainPollMs: number;
   readonly #open = new Handlers<[]>();
   readonly #message = new Handlers<Parameters<MessageHandler>>();
-  readonly #closed = new Handlers<[ChannelCloseInfo]>();
+  readonly #closed = new Handlers<[PortSocketCloseInfo]>();
   readonly #maxPendingBytes: number;
   readonly #maxPendingFrames: number;
   readonly #maxMessageBytes: number | undefined;
@@ -284,7 +284,7 @@ class WebSocketChannel implements Channel {
   #pendingFrames = 0;
   #paused = false;
   #error: unknown;
-  /** `close()` was called: a late credit `open` no longer opens the channel. */
+  /** `close()` was called: a late credit `open` no longer opens the socket. */
   #closeRequested = false;
   /** Local close must read on, but a saturated receiver must not retain more message handlers. */
   #droppingIncoming = false;
@@ -321,7 +321,7 @@ class WebSocketChannel implements Channel {
       maxPendingFrames = 32_768,
       maxMessageBytes,
       sendWithCallback = false,
-    }: WebSocketChannelOptions,
+    }: FromWebSocketOptions,
     credit: ResolvedCredit,
   ) {
     this.#sendWithCallback = sendWithCallback;
@@ -336,7 +336,7 @@ class WebSocketChannel implements Channel {
     socket.binaryType = "arraybuffer";
     // A socket wrapped while already open (or closing) counts as opened; its history before the
     // wrapper existed is unknown, so wrap sockets before anything closes them for exact classification.
-    // An open socket that negotiated credit opens the channel only once the peer's `open` arrives.
+    // Credit mode waits for the peer's open frame even when the underlying WebSocket is open.
     this.everOpened = socket.readyState === CLOSING || (socket.readyState === OPEN && !this.#startCredit());
     socket.addEventListener("open", this.#onOpen);
     socket.addEventListener("message", this.#onMessage);
@@ -354,7 +354,7 @@ class WebSocketChannel implements Channel {
     return true;
   }
 
-  get state(): ChannelState {
+  get state(): PortSocketState {
     if (this.#finished) return "closed";
     switch (this.#socket.readyState) {
       case CONNECTING:
@@ -373,7 +373,7 @@ class WebSocketChannel implements Channel {
   }
 
   send(data: string | Uint8Array): void {
-    if (this.state !== "open") throw new Error(`The channel is ${this.state}`);
+    if (this.state !== "open") throw new Error(`The socket is ${this.state}`);
     const bytes = frameBytes(data);
     this.#stats.framesSent++;
     this.#stats.bytesSent += bytes;
@@ -390,7 +390,7 @@ class WebSocketChannel implements Channel {
   }
 
   /**
-   * Resolves once `bufferedAmount` is at or below the low-water mark, or the channel closed.
+   * Resolves once `bufferedAmount` is at or below the low-water mark, or the socket closed.
    *
    * Plain mode: the socket's own `bufferedAmount`, so this is local progress (bytes handed to the
    * network), not delivery or consumption by the peer. All waiters share one check: a send callback
@@ -416,7 +416,7 @@ class WebSocketChannel implements Channel {
     return this.#window === undefined ? this.#drained() : this.#window.drained;
   }
 
-  stats(): ChannelStats {
+  stats(): PortSocketStats {
     const waiting = this.#drainWaiters.length > 0 ? now() - this.#drainStart : 0;
     return snapshot({
       ...this.#stats,
@@ -470,13 +470,13 @@ class WebSocketChannel implements Channel {
     return this.#message.add(handler);
   }
 
-  onClose(handler: (info: ChannelCloseInfo) => void): () => void {
+  onClose(handler: (info: PortSocketCloseInfo) => void): () => void {
     return this.#closed.add(handler);
   }
 
   /**
    * Closes with a code the socket accepts and a reason it accepts (at most 123 UTF-8 bytes). If
-   * the socket still refuses, the channel is finished here so the other end and any relay are not
+   * the WebSocket still refuses, the adapter finishes locally so the other end and any relay are not
    * left waiting. In-flight messages still arrive unless receiving was paused or reaches a pending
    * limit during the close; the saturated receiver then ignores further messages.
    */
@@ -557,7 +557,7 @@ class WebSocketChannel implements Channel {
   }
 
   /**
-   * Fails the channel on a limit this side enforces (protocol error, `maxMessageBytes`, overload):
+   * Fails the socket on a limit this side enforces (protocol error, `maxMessageBytes`, overload):
    * from here on nothing received is parsed or delivered (the socket may still hand over messages
    * until its close completes), no acknowledgement goes out, and the close reports `error` with
    * `code`, so a relay stops at once instead of treating it as the end of the peer's stream.
@@ -597,7 +597,7 @@ class WebSocketChannel implements Channel {
     // A saturated receiver still reads the transport's closing handshake, but cannot retain more
     // handlers from the backlog that close() resumed.
     if (this.#failure !== undefined || this.#droppingIncoming) return;
-    // A credit channel closed before the peer's `open` arrived never opens: whatever still arrives
+    // A credit socket closed before the peer's `open` arrived never opens: whatever still arrives
     // while the socket closes belongs to a session that did not start.
     if (this.#creditMode && this.#window === undefined && (this.#closeRequested || this.#socket.readyState !== OPEN)) {
       return;
@@ -642,7 +642,7 @@ class WebSocketChannel implements Channel {
     void Promise.allSettled(pending).then(() => this.#settled(bytes));
     // The message count has no credit to respect (credit counts bytes, and an empty message 0), so
     // it is checked the same way in both modes, including the message just received. In credit mode
-    // reaching it fails the channel even on a socket that could pause: a paused socket no longer
+    // reaching it closes the adapter even on a pausable WebSocket: a paused socket no longer
     // reads the peer's acknowledgements either, so a handler that waits for its own `whenDrained()`
     // would never settle and the socket would never resume (a hang with no close and no error).
     const overFrames = this.#pendingFrames >= this.#maxPendingFrames;

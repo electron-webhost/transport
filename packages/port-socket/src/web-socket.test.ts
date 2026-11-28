@@ -1,13 +1,8 @@
 // @vitest-environment node
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { CLOSE_CODES, frameBytes } from "./channel.ts";
-import {
-  channelFromWebSocket,
-  sendableCloseCode,
-  type WebSocketChannelOptions,
-  type WebSocketLike,
-} from "./web-socket.ts";
+import { CLOSE_CODES, frameBytes } from "./socket.ts";
+import { socketFromWebSocket, sendableCloseCode, type FromWebSocketOptions, type WebSocketLike } from "./web-socket.ts";
 
 type Listener = (event: never) => void;
 
@@ -66,18 +61,18 @@ function settled(promise: Promise<unknown>): () => boolean {
 describe("WebSocket drain: one shared, on-demand check", () => {
   it("runs no timer while nobody waits, one timer for any number of waiters, none after they settle", async () => {
     vi.useFakeTimers();
-    const socket = new FakeSocket();
-    const channel = channelFromWebSocket(socket, { lowWaterBytes: 100, drainPollMs: 5 });
-    socket.bufferedAmount = 1000;
+    const ws = new FakeSocket();
+    const socket = socketFromWebSocket(ws, { lowWaterBytes: 100, drainPollMs: 5 });
+    ws.bufferedAmount = 1000;
     expect(vi.getTimerCount()).toBe(0);
 
-    const waits = Array.from({ length: 50 }, () => settled(channel.whenDrained()));
+    const waits = Array.from({ length: 50 }, () => settled(socket.whenDrained()));
     expect(vi.getTimerCount()).toBe(1);
     await vi.advanceTimersByTimeAsync(20);
     expect(waits.some((done) => done())).toBe(false);
     expect(vi.getTimerCount()).toBe(1);
 
-    socket.bufferedAmount = 100;
+    ws.bufferedAmount = 100;
     await vi.advanceTimersByTimeAsync(5);
     expect(waits.every((done) => done())).toBe(true);
     expect(vi.getTimerCount()).toBe(0);
@@ -85,37 +80,37 @@ describe("WebSocket drain: one shared, on-demand check", () => {
 
   it("resolves every waiter on close and clears the timer", async () => {
     vi.useFakeTimers();
-    const socket = new FakeSocket();
-    const channel = channelFromWebSocket(socket);
-    socket.bufferedAmount = 10 * 1024 * 1024;
-    const waits = [settled(channel.whenDrained()), settled(channel.whenDrained())];
+    const ws = new FakeSocket();
+    const socket = socketFromWebSocket(ws);
+    ws.bufferedAmount = 10 * 1024 * 1024;
+    const waits = [settled(socket.whenDrained()), settled(socket.whenDrained())];
 
-    socket.emit("close", { code: 1006, reason: "" });
+    ws.emit("close", { code: 1006, reason: "" });
     await vi.advanceTimersByTimeAsync(0);
 
     expect(waits.every((done) => done())).toBe(true);
     expect(vi.getTimerCount()).toBe(0);
-    await expect(channel.whenDrained()).resolves.toBeUndefined();
+    await expect(socket.whenDrained()).resolves.toBeUndefined();
   });
 
   it("uses ws's send callback instead of polling when told to", async () => {
     vi.useFakeTimers();
-    const socket = new FakeWsSocket();
-    const channel = channelFromWebSocket(socket, { lowWaterBytes: 100, sendWithCallback: true });
-    channel.send(new Uint8Array(500));
-    channel.send(new Uint8Array(500));
-    socket.bufferedAmount = 1000;
+    const ws = new FakeWsSocket();
+    const socket = socketFromWebSocket(ws, { lowWaterBytes: 100, sendWithCallback: true });
+    socket.send(new Uint8Array(500));
+    socket.send(new Uint8Array(500));
+    ws.bufferedAmount = 1000;
 
-    const drained = settled(channel.whenDrained());
+    const drained = settled(socket.whenDrained());
     expect(vi.getTimerCount()).toBe(0);
 
-    socket.bufferedAmount = 500;
-    socket.callbacks[0]();
+    ws.bufferedAmount = 500;
+    ws.callbacks[0]();
     await vi.advanceTimersByTimeAsync(0);
     expect(drained()).toBe(false);
 
-    socket.bufferedAmount = 0;
-    socket.callbacks[1]();
+    ws.bufferedAmount = 0;
+    ws.callbacks[1]();
     await vi.advanceTimersByTimeAsync(0);
     expect(drained()).toBe(true);
     expect(vi.getTimerCount()).toBe(0);
@@ -123,72 +118,72 @@ describe("WebSocket drain: one shared, on-demand check", () => {
 
   it("falls back to polling when no write is in flight but the buffer is still full", async () => {
     vi.useFakeTimers();
-    const socket = new FakeWsSocket();
-    const channel = channelFromWebSocket(socket, { lowWaterBytes: 100, drainPollMs: 5, sendWithCallback: true });
-    channel.send("x");
-    socket.bufferedAmount = 1000; // e.g. frames written to the socket outside the channel
-    const drained = settled(channel.whenDrained());
-    socket.callbacks[0]();
+    const ws = new FakeWsSocket();
+    const socket = socketFromWebSocket(ws, { lowWaterBytes: 100, drainPollMs: 5, sendWithCallback: true });
+    socket.send("x");
+    ws.bufferedAmount = 1000; // e.g. frames written to the socket outside the socket
+    const drained = settled(socket.whenDrained());
+    ws.callbacks[0]();
     expect(vi.getTimerCount()).toBe(1);
 
-    socket.bufferedAmount = 0;
+    ws.bufferedAmount = 0;
     await vi.advanceTimersByTimeAsync(5);
     expect(drained()).toBe(true);
   });
 
-  it.each<[string, WebSocketChannelOptions, boolean]>([
+  it.each<[string, FromWebSocketOptions, boolean]>([
     ["sendWithCallback: false on a ws-shaped socket", { sendWithCallback: false }, false],
     ["the default on a ws-shaped socket", {}, false],
     ["sendWithCallback: true on a ws-shaped socket", { sendWithCallback: true }, true],
   ])("honours %s", (_name, options, expectCallback) => {
-    const socket = new FakeWsSocket();
-    const channel = channelFromWebSocket(socket, options);
-    channel.send("x");
-    expect(socket.callbacks.length > 0).toBe(expectCallback);
+    const ws = new FakeWsSocket();
+    const socket = socketFromWebSocket(ws, options);
+    socket.send("x");
+    expect(ws.callbacks.length > 0).toBe(expectCallback);
   });
 
   it("uses the callback form when told to, even on a socket that does not look like ws", () => {
-    const socket = new FakeSocket();
+    const ws = new FakeSocket();
     const calls: unknown[][] = [];
-    socket.send = (...args: unknown[]) => void calls.push(args);
-    const channel = channelFromWebSocket(socket, { sendWithCallback: true });
-    channel.send("x");
+    ws.send = (...args: unknown[]) => void calls.push(args);
+    const socket = socketFromWebSocket(ws, { sendWithCallback: true });
+    socket.send("x");
     expect(calls[0]).toHaveLength(3);
     expect(typeof calls[0][2]).toBe("function");
   });
 
   it("polls by default for a ws-shaped socket whose three-argument send never calls back", async () => {
     vi.useFakeTimers();
-    const socket = new FakeSocket();
+    const ws = new FakeSocket();
     // Pausable, with a three-parameter `send` that is not `ws`'s: the third argument is no callback.
-    Object.assign(socket, { pause() {}, resume() {} });
+    Object.assign(ws, { pause() {}, resume() {} });
     // oxlint-disable-next-line no-unused-vars -- the declared arity is the point
-    socket.send = (data: string | Uint8Array, _isBinary?: boolean, _compress?: boolean) => {
-      socket.bufferedAmount += frameBytes(data);
-      setTimeout(() => (socket.bufferedAmount = 0), 10);
+    ws.send = (data: string | Uint8Array, _isBinary?: boolean, _compress?: boolean) => {
+      ws.bufferedAmount += frameBytes(data);
+      setTimeout(() => (ws.bufferedAmount = 0), 10);
     };
-    expect(socket.send.length).toBe(3);
-    const channel = channelFromWebSocket(socket, { lowWaterBytes: 0, drainPollMs: 5 });
-    channel.send(new Uint8Array(100));
-    const drained = settled(channel.whenDrained());
+    expect(ws.send.length).toBe(3);
+    const socket = socketFromWebSocket(ws, { lowWaterBytes: 0, drainPollMs: 5 });
+    socket.send(new Uint8Array(100));
+    const drained = settled(socket.whenDrained());
 
     await vi.advanceTimersByTimeAsync(40);
-    expect(socket.bufferedAmount).toBe(0);
+    expect(ws.bufferedAmount).toBe(0);
     expect(drained()).toBe(true);
     expect(vi.getTimerCount()).toBe(0);
   });
 
   it("does not use the callback form on a standard-shaped socket by default", () => {
-    const socket = new FakeSocket();
+    const ws = new FakeSocket();
     const calls: unknown[][] = [];
-    socket.send = (...args: unknown[]) => void calls.push(args);
-    channelFromWebSocket(socket).send("x");
+    ws.send = (...args: unknown[]) => void calls.push(args);
+    socketFromWebSocket(ws).send("x");
     expect(calls[0]).toEqual(["x"]);
   });
 });
 
-describe("WebSocket channel options", () => {
-  it.each<[string, WebSocketChannelOptions]>([
+describe("WebSocket adapter options", () => {
+  it.each<[string, FromWebSocketOptions]>([
     ["a zero poll interval", { drainPollMs: 0 }],
     ["a NaN poll interval", { drainPollMs: Number.NaN }],
     ["a negative low-water mark", { lowWaterBytes: -1 }],
@@ -202,23 +197,23 @@ describe("WebSocket channel options", () => {
     // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- deliberately the wrong type
     ["a non-boolean sendWithCallback", { sendWithCallback: "yes" as unknown as boolean }],
   ])("throws synchronously on %s, before touching the socket", (_name, options) => {
-    const socket = new FakeSocket();
-    expect(() => channelFromWebSocket(socket, options)).toThrow(/must/);
-    expect(socket.binaryType).toBe("blob");
+    const ws = new FakeSocket();
+    expect(() => socketFromWebSocket(ws, options)).toThrow(/must/);
+    expect(ws.binaryType).toBe("blob");
   });
 });
 
-describe("WebSocket channel stats", () => {
+describe("WebSocket adapter stats", () => {
   it("counts frames, bytes, held bytes and drain time", async () => {
-    const socket = new FakeSocket();
-    const channel = channelFromWebSocket(socket, { lowWaterBytes: 0, drainPollMs: 5 });
+    const ws = new FakeSocket();
+    const socket = socketFromWebSocket(ws, { lowWaterBytes: 0, drainPollMs: 5 });
     let release: (() => void) | undefined;
-    channel.onMessage(() => new Promise<void>((resolve) => (release = resolve)));
+    socket.onMessage(() => new Promise<void>((resolve) => (release = resolve)));
 
-    channel.send("héllo");
-    channel.send(new Uint8Array(4));
-    socket.emit("message", { data: new Uint8Array(7).buffer });
-    expect(channel.stats()).toMatchObject({
+    socket.send("héllo");
+    socket.send(new Uint8Array(4));
+    ws.emit("message", { data: new Uint8Array(7).buffer });
+    expect(socket.stats()).toMatchObject({
       framesSent: 2,
       bytesSent: 10,
       framesReceived: 1,
@@ -230,27 +225,25 @@ describe("WebSocket channel stats", () => {
     release?.();
     await Promise.resolve();
     await Promise.resolve();
-    expect(channel.stats()).toMatchObject({ heldBytes: 0, heldFrames: 0 });
+    expect(socket.stats()).toMatchObject({ heldBytes: 0, heldFrames: 0 });
 
-    socket.bufferedAmount = 1;
-    const drained = channel.whenDrained();
+    ws.bufferedAmount = 1;
+    const drained = socket.whenDrained();
     await new Promise((resolve) => setTimeout(resolve, 30));
-    socket.bufferedAmount = 0;
+    ws.bufferedAmount = 0;
     await drained;
-    expect(channel.stats().drainWaitMs).toBeGreaterThanOrEqual(25);
+    expect(socket.stats().drainWaitMs).toBeGreaterThanOrEqual(25);
   });
 
   it("counts an overload close once", () => {
-    const socket = new FakeSocket();
-    socket.close = (code?: number, reason?: string) => {
-      socket.readyState = 2; // closing: the close event comes later
-      void code;
-      void reason;
+    const ws = new FakeSocket();
+    ws.close = () => {
+      ws.readyState = 2; // closing: the close event comes later
     };
-    const channel = channelFromWebSocket(socket, { maxPendingBytes: 8 });
-    channel.onMessage(() => new Promise<void>(() => {}));
-    for (let i = 0; i < 4; i++) socket.emit("message", { data: new Uint8Array(8).buffer });
-    expect(channel.stats().overloadCloses).toBe(1);
+    const socket = socketFromWebSocket(ws, { maxPendingBytes: 8 });
+    socket.onMessage(() => new Promise<void>(() => {}));
+    for (let i = 0; i < 4; i++) ws.emit("message", { data: new Uint8Array(8).buffer });
+    expect(socket.stats().overloadCloses).toBe(1);
   });
 });
 

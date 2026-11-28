@@ -1,7 +1,7 @@
 /**
  * Up-front checks for numeric options: a nonsensical value (negative, fractional where bytes are
  * meant, `NaN`, `Infinity`, a timer longer than timers allow) throws a `RangeError` when the
- * channel or relay is created instead of corrupting counters later.
+ * socket or relay is created instead of corrupting counters later.
  */
 
 /** The longest delay `setTimeout` honours; longer ones fire at once. */

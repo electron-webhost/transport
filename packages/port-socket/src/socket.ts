@@ -1,14 +1,9 @@
-/**
- * A bidirectional message channel shaped like a WebSocket, so terminal and remote-desktop libraries
- * that expect one can be given either implementation: a `MessagePort` (desktop renderer ↔ utility
- * process) or a real `WebSocket` (browser ↔ BFF, utility ↔ gateway). Strings carry control
- * messages (JSON by convention); `Uint8Array`s carry binary frames (terminal output, screen frames).
- */
-export interface Channel {
-  readonly state: ChannelState;
+/** A bidirectional message socket over a message port or WebSocket. Strings carry text and Uint8Arrays carry binary messages. */
+export interface PortSocket {
+  readonly state: PortSocketState;
   /**
-   * Whether the channel reached `open` at any point. Set synchronously when it opens, before any
-   * `onOpen` handler runs, so a close inside such a handler is still a close of an open channel.
+   * Whether the socket reached `open` at any point. Set synchronously when it opens, before any
+   * `onOpen` handler runs, so a close inside such a handler is still a close of an open socket.
    */
   readonly everOpened: boolean;
   /**
@@ -18,7 +13,7 @@ export interface Channel {
    */
   readonly bufferedAmount: number;
   send(data: string | Uint8Array): void;
-  /** Resolves once `bufferedAmount` is at or below the low-water mark, or the channel is closed. */
+  /** Resolves once `bufferedAmount` is at or below the low-water mark, or the socket is closed. */
   whenDrained(): Promise<void>;
   onOpen(handler: () => void): () => void;
   /**
@@ -26,35 +21,35 @@ export interface Channel {
    * until it settles, which is how a slow consumer slows a port-based sender down (`relay()` uses it).
    */
   onMessage(handler: MessageHandler): () => void;
-  onClose(handler: (info: ChannelCloseInfo) => void): () => void;
+  onClose(handler: (info: PortSocketCloseInfo) => void): () => void;
   /** Closes both sides. Codes follow WebSocket conventions: `1000` normal, `4000`–`4999` application. */
   close(code?: number, reason?: string): void;
   /**
-   * A snapshot of this channel's counters. The counters are plain integer fields updated in place
+   * A snapshot of this socket's counters. The counters are plain integer fields updated in place
    * as frames pass; the snapshot object is only built when this is called.
    */
-  stats(): ChannelStats;
+  stats(): PortSocketStats;
 }
 
-/** Counters of one channel, from its creation until now. */
-export interface ChannelStats {
+/** Counters of one socket, from its creation until now. */
+export interface PortSocketStats {
   framesSent: number;
   /** Strings count their UTF-8 length. */
   bytesSent: number;
   framesReceived: number;
   bytesReceived: number;
-  /** `ack` frames posted (port channels, and WebSocket channels in credit mode). */
+  /** `ack` frames posted (port sockets, and WebSocket adapters in credit mode). */
   acksSent: number;
   /** Frames whose acknowledgement rode on another frame's `ack` (`ackCoalesce`, WebSocket credit mode). */
   acksCoalesced: number;
-  /** `ack` frames received (port channels, WebSocket credit mode). */
+  /** `ack` frames received (port sockets, WebSocket credit mode). */
   acksReceived: number;
   /** Received `ack` frames that claimed more bytes than were outstanding and were clamped. */
   acksClamped: number;
   /** Milliseconds during which at least one `whenDrained()` was pending, rounded. */
   drainWaitMs: number;
   /**
-   * Received bytes the channel still answers for: not yet acknowledged on a port or a WebSocket in
+   * Received bytes the socket still answers for: not yet acknowledged on a port or a WebSocket in
    * credit mode (handlers still running, or an `ack` waiting to be coalesced), handlers not yet
    * settled on a plain WebSocket.
    */
@@ -63,12 +58,12 @@ export interface ChannelStats {
   heldFrames: number;
   /** Closes for a receiver that fell `maxPendingBytes` or `maxPendingFrames` behind (WebSocket; 0 or 1). */
   overloadCloses: number;
-  /** Closes for an invalid frame or an incompatible peer (port channels, WebSocket credit mode; 0 or 1). */
+  /** Closes for an invalid frame or an incompatible peer (port sockets, WebSocket credit mode; 0 or 1). */
   protocolErrors: number;
 }
 
-/** A zeroed `ChannelStats`, for implementations to update in place. */
-export function emptyStats(): ChannelStats {
+/** A zeroed `PortSocketStats`, for implementations to update in place. */
+export function emptyStats(): PortSocketStats {
   return {
     framesSent: 0,
     bytesSent: 0,
@@ -86,21 +81,21 @@ export function emptyStats(): ChannelStats {
   };
 }
 
-export type ChannelState = "connecting" | "open" | "closing" | "closed";
+export type PortSocketState = "connecting" | "open" | "closing" | "closed";
 
 export type MessageHandler = (data: string | Uint8Array) => void | Promise<void>;
 
-export interface ChannelCloseInfo {
+export interface PortSocketCloseInfo {
   code?: number;
   reason?: string;
-  /** Set when the channel ended because of a failure (transport error, idle timeout), not a `close()`. */
+  /** Set when the socket ended because of a failure (transport error, idle timeout), not a `close()`. */
   error?: unknown;
 }
 
 /** Close codes this package emits besides those an application passes to `close()`. */
 export const CLOSE_CODES = {
   normal: 1000,
-  /** The peer sent an invalid frame or speaks another protocol version (port channels, WebSocket credit mode). Sent on a socket as 4002. */
+  /** The peer sent an invalid frame or speaks another protocol version (port sockets, WebSocket credit mode). Sent on a socket as 4002. */
   protocolError: 1002,
   /** The transport went away without a close frame (a port closed, a socket dropped). */
   abnormal: 1006,
@@ -115,20 +110,20 @@ export const CLOSE_CODES = {
 } as const;
 
 /**
- * Package-internal (not exported from the index): a channel implementation of this package answers
- * `channel[DRAINED]` with whether `whenDrained()` would resolve right now, so `relay()` can keep
- * forwarding without allocating a promise per frame. A channel without it is asked through
+ * Package-internal (not exported from the index): a socket implementation of this package answers
+ * `socket[DRAINED]` with whether `whenDrained()` would resolve right now, so `relay()` can keep
+ * forwarding without allocating a promise per frame. A socket without it is asked through
  * `whenDrained()` instead.
  */
 export const DRAINED: unique symbol = Symbol("drained");
 
-/** `channel[DRAINED]`, or `undefined` for a channel that does not answer it. */
-export function drainedNow(channel: Channel): boolean | undefined {
-  const drained: unknown = Reflect.get(channel, DRAINED);
+/** `socket[DRAINED]`, or `undefined` for a socket that does not answer it. */
+export function drainedNow(socket: PortSocket): boolean | undefined {
+  const drained: unknown = Reflect.get(socket, DRAINED);
   return typeof drained === "boolean" ? drained : undefined;
 }
 
-/** A code `close()` accepts on every channel: an integer in 1000–4999. */
+/** A code `close()` accepts on every socket: an integer in 1000–4999. */
 export function isCloseCode(value: unknown): value is number {
   return typeof value === "number" && Number.isInteger(value) && value >= 1000 && value <= 4999;
 }
@@ -138,7 +133,7 @@ export const MAX_CLOSE_REASON_BYTES = 123;
 
 /**
  * `reason` cut to `MAX_CLOSE_REASON_BYTES` of UTF-8 on a character boundary, as a WebSocket requires.
- * Port channels apply it to the reasons they send and receive, so reasons cross a relay unchanged.
+ * Port sockets apply it to the reasons they send and receive, so reasons cross a relay unchanged.
  */
 export function normalizeCloseReason(reason: string | undefined): string | undefined {
   if (reason === undefined) return undefined;
@@ -150,20 +145,20 @@ export function normalizeCloseReason(reason: string | undefined): string | undef
   return decoder.decode(bytes.subarray(0, end));
 }
 
-/** Resolves once `channel` is open; rejects if it closes first. */
-export function opened(channel: Channel): Promise<void> {
-  if (channel.state === "open") return Promise.resolve();
-  if (channel.state === "closing" || channel.state === "closed") {
-    return Promise.reject(new Error("The channel is closed"));
+/** Resolves once `socket` is open; rejects if it closes first. */
+export function opened(socket: PortSocket): Promise<void> {
+  if (socket.state === "open") return Promise.resolve();
+  if (socket.state === "closing" || socket.state === "closed") {
+    return Promise.reject(new Error("The socket is closed"));
   }
   return new Promise((resolve, reject) => {
-    const offOpen = channel.onOpen(() => {
+    const offOpen = socket.onOpen(() => {
       offClose();
       resolve();
     });
-    const offClose = channel.onClose((info) => {
+    const offClose = socket.onClose((info) => {
       offOpen();
-      reject(info.error instanceof Error ? info.error : new Error(`The channel closed (${info.code ?? "?"})`));
+      reject(info.error instanceof Error ? info.error : new Error(`The socket closed (${info.code ?? "?"})`));
     });
   });
 }

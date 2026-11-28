@@ -3,9 +3,9 @@ import { MessageChannel } from "node:worker_threads";
 
 import { afterEach, describe, expect, it } from "vitest";
 
-import { type Channel, type ChannelCloseInfo, CLOSE_CODES, DRAINED, frameBytes, opened } from "./channel.ts";
-import { channelFromPort, fromNodePort, type PortChannelOptions } from "./message-port.ts";
+import { socketFromPort, fromNodePort, type MessagePortSocketOptions } from "./message-port.ts";
 import { Forwarder, relay, type RelayOptions } from "./relay.ts";
+import { type PortSocket, type PortSocketCloseInfo, CLOSE_CODES, DRAINED, frameBytes, opened } from "./socket.ts";
 
 const cleanups: (() => void)[] = [];
 afterEach(() => {
@@ -14,10 +14,10 @@ afterEach(() => {
 
 const tick = (ms = 20) => new Promise((resolve) => setTimeout(resolve, ms));
 
-async function portPair(options: PortChannelOptions = {}) {
+async function portPair(options: MessagePortSocketOptions = {}) {
   const { port1, port2 } = new MessageChannel();
-  const a = channelFromPort(fromNodePort(port1), options);
-  const b = channelFromPort(fromNodePort(port2), options);
+  const a = socketFromPort(fromNodePort(port1), options);
+  const b = socketFromPort(fromNodePort(port2), options);
   cleanups.push(() => {
     a.close();
     b.close();
@@ -26,8 +26,8 @@ async function portPair(options: PortChannelOptions = {}) {
   return { a, b };
 }
 
-function closeInfo(channel: Channel): Promise<ChannelCloseInfo> {
-  return new Promise((resolve) => channel.onClose(resolve));
+function closeInfo(socket: PortSocket): Promise<PortSocketCloseInfo> {
+  return new Promise((resolve) => socket.onClose(resolve));
 }
 
 describe("relay scheduling", () => {
@@ -111,7 +111,7 @@ describe("relay scheduling", () => {
  * A source with a 64 MiB window relayed into a destination with a 4 KiB one, whose consumer holds
  * every frame until released: the destination's window, not the source's, must bound forwarding.
  */
-async function intoSmallWindow(options: RelayOptions = {}, wrap: (channel: Channel) => Channel = (c) => c) {
+async function intoSmallWindow(options: RelayOptions = {}, wrap: (socket: PortSocket) => PortSocket = (c) => c) {
   const left = await portPair({ windowBytes: 64 * 1024 * 1024 });
   const right = await portPair({ windowBytes: 4096 });
   const link = relay(left.b, wrap(right.a), options);
@@ -134,32 +134,32 @@ async function intoSmallWindow(options: RelayOptions = {}, wrap: (channel: Chann
   return { left, right, link, received, releases, frames, releaseAll };
 }
 
-/** A channel that forwards to `channel` but cannot say synchronously whether it drained. */
-function opaque(channel: Channel): Channel {
+/** A socket that forwards to `socket` but cannot say synchronously whether it drained. */
+function opaque(socket: PortSocket): PortSocket {
   return {
     get state() {
-      return channel.state;
+      return socket.state;
     },
     get everOpened() {
-      return channel.everOpened;
+      return socket.everOpened;
     },
     get bufferedAmount() {
-      return channel.bufferedAmount;
+      return socket.bufferedAmount;
     },
-    send: (data) => channel.send(data),
-    whenDrained: () => channel.whenDrained(),
-    onOpen: (handler) => channel.onOpen(handler),
-    onMessage: (handler) => channel.onMessage(handler),
-    onClose: (handler) => channel.onClose(handler),
-    close: (code, reason) => channel.close(code, reason),
-    stats: () => channel.stats(),
+    send: (data) => socket.send(data),
+    whenDrained: () => socket.whenDrained(),
+    onOpen: (handler) => socket.onOpen(handler),
+    onMessage: (handler) => socket.onMessage(handler),
+    onClose: (handler) => socket.onClose(handler),
+    close: (code, reason) => socket.close(code, reason),
+    stats: () => socket.stats(),
   };
 }
 
 describe("relay backpressure from the destination", () => {
   it.each([
-    ["a package channel", (c: Channel) => c],
-    ["a channel without the synchronous drain check", opaque],
+    ["a package socket", (c: PortSocket) => c],
+    ["a socket without the synchronous drain check", opaque],
   ])("stops forwarding while %s is not drained and resumes in order", async (_name, wrap) => {
     // Exercise the credit window independently of wall-clock scheduling under load.
     const { left, right, link, received, frames, releaseAll } = await intoSmallWindow({ quantumMs: 60_000 }, wrap);
@@ -181,7 +181,7 @@ describe("relay backpressure from the destination", () => {
 
   it("follows the queued frames with a normal close from the source once the destination drains", async () => {
     const { left, right, received, frames, releaseAll } = await intoSmallWindow();
-    let closedWith: ChannelCloseInfo | undefined;
+    let closedWith: PortSocketCloseInfo | undefined;
     right.b.onClose((info) => (closedWith = info));
     left.a.close(1000, "done");
     await tick(30);
@@ -223,8 +223,8 @@ describe("relay backpressure from the destination", () => {
 
 describe("relay admission", () => {
   it.each([
-    ["a package channel", (c: Channel) => c],
-    ["a channel without the synchronous drain check", opaque],
+    ["a package socket", (c: PortSocket) => c],
+    ["a socket without the synchronous drain check", opaque],
   ])(
     "does not forward to %s that was already above its low-water mark when the relay was created",
     async (_name, wrap) => {
@@ -260,7 +260,7 @@ describe("relay admission", () => {
 });
 
 describe("relay admission after an idle period", () => {
-  it("asks a channel without the synchronous drain check again once another writer filled it", async () => {
+  it("asks a socket without the synchronous drain check again once another writer filled it", async () => {
     const left = await portPair();
     const right = await portPair({ windowBytes: 4096 });
     const releases: (() => void)[] = [];
@@ -297,7 +297,7 @@ describe("relay admission after an idle period", () => {
 });
 
 /** A destination the test drives: every send leaves it above its low-water mark until `drain()`. */
-class FillingDestination implements Channel {
+class FillingDestination implements PortSocket {
   state = "open" as const;
   everOpened = true;
   bufferedAmount = 0;
@@ -395,7 +395,9 @@ describe("relay frame cap", () => {
     const left = await portPair();
     const right = await portPair();
     let received = 0;
-    right.b.onMessage(() => void received++);
+    right.b.onMessage(() => {
+      received++;
+    });
     const link = relay(left.b, right.a, { maxQueuedFrames: 1 });
     // One frame per turn: each is forwarded as it arrives, so nothing ever queues.
     for (let i = 0; i < 1000; i++) {
@@ -482,7 +484,7 @@ describe("relay close ordering", () => {
   it("forwards frames held for an unopened destination before a normal close", async () => {
     const left = await portPair();
     const { port1, port2 } = new MessageChannel();
-    const unopened = channelFromPort(fromNodePort(port1));
+    const unopened = socketFromPort(fromNodePort(port1));
     cleanups.push(() => {
       port1.close();
       port2.close();
@@ -493,7 +495,7 @@ describe("relay close ordering", () => {
     left.a.close(1000, "done");
     await tick();
 
-    const peer = channelFromPort(fromNodePort(port2));
+    const peer = socketFromPort(fromNodePort(port2));
     cleanups.push(() => peer.close());
     const events: unknown[] = [];
     peer.onMessage((data) => void events.push(data));
@@ -538,7 +540,7 @@ describe("relay stats", () => {
   it("counts frames and bytes per direction and bytes held for an unopened destination", async () => {
     const left = await portPair();
     const { port1, port2 } = new MessageChannel();
-    const unopened = channelFromPort(fromNodePort(port1));
+    const unopened = socketFromPort(fromNodePort(port1));
     cleanups.push(() => {
       port1.close();
       port2.close();
@@ -550,7 +552,7 @@ describe("relay stats", () => {
     await tick();
     expect(link.stats().aToB).toMatchObject({ frames: 0, heldBytes: 8 });
 
-    const peer = channelFromPort(fromNodePort(port2));
+    const peer = socketFromPort(fromNodePort(port2));
     cleanups.push(() => peer.close());
     peer.onMessage(() => {});
     await opened(peer);
@@ -569,7 +571,7 @@ describe("relay stats", () => {
       port1.close();
       port2.close();
     });
-    const link = relay(left.b, channelFromPort(fromNodePort(port1)), { maxPendingBytes: 10 });
+    const link = relay(left.b, socketFromPort(fromNodePort(port1)), { maxPendingBytes: 10 });
     left.a.send(new Uint8Array(6));
     left.a.send(new Uint8Array(6));
     await link.done;
@@ -590,9 +592,9 @@ describe("relay options", () => {
     ["an abort code above 4999", { abortCodes: [4001, 5000] }],
     ["a fractional abort code", { abortCodes: [4001.5] }],
     ["a NaN abort code", { abortCodes: [Number.NaN] }],
-  ])("throws synchronously on %s, before touching the channels", (_name, options) => {
-    // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- validation must throw before the channels are used
-    const untouched = {} as Channel;
+  ])("throws synchronously on %s, before touching the sockets", (_name, options) => {
+    // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- validation must throw before the sockets are used
+    const untouched = {} as PortSocket;
     expect(() => relay(untouched, untouched, options)).toThrow(RangeError);
   });
 });

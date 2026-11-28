@@ -1,28 +1,28 @@
+import { checkInteger, checkMs, now } from "./options.ts";
 import {
-  type Channel,
-  type ChannelCloseInfo,
+  type PortSocket,
+  type PortSocketCloseInfo,
   CLOSE_CODES,
   drainedNow,
   frameBytes,
   isCloseCode,
   opened,
-} from "./channel.ts";
-import { checkInteger, checkMs, now } from "./options.ts";
+} from "./socket.ts";
 
 export interface Relay {
   /**
-   * Closes both channels at once, dropping frames still queued in the relay. `code` must be an
+   * Closes both sockets at once, dropping frames still queued in the relay. `code` must be an
    * integer in 1000–4999 (a `RangeError` otherwise, and the relay is left as it was).
    */
   close(code?: number, reason?: string): void;
-  /** Resolves once both channels are closed. */
+  /** Resolves once both sockets are closed. */
   done: Promise<void>;
   /** A snapshot of the relay's counters, built when called (the counting itself runs as frames pass). */
   stats(): RelayStats;
 }
 
 export interface RelayStats {
-  /** Frames from the first channel given to `relay()` to the second. */
+  /** Frames from the first socket given to `relay()` to the second. */
   aToB: RelayDirectionStats;
   bToA: RelayDirectionStats;
   /**
@@ -59,7 +59,7 @@ export interface RelayOptions {
    * the relay's per-frame bookkeeping, which byte budgets miss: an empty frame counts 0 bytes
    * everywhere (on the wire, in windows and in `maxPendingBytes`), so without it a producer that
    * awaits `whenDrained()` could queue empty frames without end. Defaults to 32768: a queued frame
-   * costs about 1.2 KB of heap in the relay's process (its queue entry and the source channel's
+   * costs about 1.2 KB of heap in the relay's process (its queue entry and the source socket's
    * pending-message state, measured on Node 24 with empty frames), so about 38 MiB at the limit,
    * and a producer kept within a 1 MiB window or `maxPendingBytes` never reaches it unless its
    * frames average under 32 bytes.
@@ -91,7 +91,7 @@ export interface RelayOptions {
 }
 
 /**
- * Pumps frames between two channels in both directions until either closes, closing the other
+ * Pumps frames between two sockets in both directions until either closes, closing the other
  * with the same code and reason; a close the source chose (any code, no error) follows the frames
  * its side sent before it unless its code is in `abortCodes`, a failure stops at once (see
  * `propagate` below). Both directions are wired at
@@ -99,21 +99,20 @@ export interface RelayOptions {
  * with it) and forwarded once the destination opens, so nothing sent during connection setup is
  * lost. A side that never opens
  * (closes first, exceeds `maxPendingBytes` of held frames, or is still connecting after
- * `openTimeoutMs`) is a setup failure: both ends are closed with 1011 and a reason. A channel that
+ * `openTimeoutMs`) is a setup failure: both ends are closed with 1011 and a reason. A socket that
  * is already closed when the relay is created is treated the same way at once; one already open
  * counts as opened, so its own close propagates with its code and reason. Backpressure: a direction
  * forwards only while its destination is drained (what `whenDrained()` reports); once a forwarded
  * frame leaves the destination above its low-water mark, further frames stay queued in the relay,
  * in order, until it drains, and the source's acknowledgement of every frame not yet forwarded, and
- * of the frame that filled the destination, is held until then (port channels hold the ack while a
- * handler's promise is pending; WebSocket channels pause or close when too much is pending). So the
+ * of the frame that filled the destination, is held until then (port sockets hold the ack while a
+ * handler's promise is pending; WebSocket adapters pause or close when too much is pending). So the
  * destination's window, not the source's, bounds what the relay puts on it, and a fast producer is
  * slowed to the slow consumer's pace instead of filling memory. Scheduling: each direction forwards
  * in FIFO order and yields to the event loop after `quantumBytes` or `quantumMs` of continuous
- * forwarding. The utility process does this between the renderer's port channel and the gateway's
- * WebSocket.
+ * forwarding.
  */
-export function relay(a: Channel, b: Channel, options: RelayOptions = {}): Relay {
+export function relay(a: PortSocket, b: PortSocket, options: RelayOptions = {}): Relay {
   const {
     maxPendingBytes = 1024 * 1024,
     maxQueuedFrames = 32_768,
@@ -150,7 +149,7 @@ export function relay(a: Channel, b: Channel, options: RelayOptions = {}): Relay
     }
   };
   // A side that goes away before it ever opened is a setup failure (1011), whatever its transport
-  // reported; a side that was open closes the other with its own code and reason. The channel
+  // reported; a side that was open closes the other with its own code and reason. The socket
   // itself records that it opened (`everOpened`, set before its open handlers run), so a close
   // issued inside an `onOpen` handler, or before this relay existed, is classified correctly.
   // A close the source chose (any code, no error) ends its stream, as on a WebSocket, where the close
@@ -159,7 +158,7 @@ export function relay(a: Channel, b: Channel, options: RelayOptions = {}): Relay
   // queue, toward the closed side, is dropped. So a "cancel" close from a side with outbound backlog
   // also arrives after that backlog. A failure (`error` set) or a code in `abortCodes` stops at once
   // and drops the queues of both directions.
-  const propagate = (from: Channel, to: Channel, forwarder: Forwarder) => (info: ChannelCloseInfo) => {
+  const propagate = (from: PortSocket, to: PortSocket, forwarder: Forwarder) => (info: PortSocketCloseInfo) => {
     if (closing) return;
     if (!from.everOpened) {
       closing = true;
@@ -199,7 +198,7 @@ export function relay(a: Channel, b: Channel, options: RelayOptions = {}): Relay
   a.onClose(propagate(a, b, aToB));
   b.onClose(propagate(b, a, bToA));
 
-  // A channel that was closed before the relay existed will never fire `onClose` for it.
+  // A socket that was closed before the relay existed will never fire `onClose` for it.
   for (const [from, to] of [
     [a, b],
     [b, a],
@@ -211,15 +210,15 @@ export function relay(a: Channel, b: Channel, options: RelayOptions = {}): Relay
   }
 
   // The open deadline: a side still connecting by then never will.
-  const connecting = [a, b].filter((channel) => channel.state === "connecting");
+  const connecting = [a, b].filter((socket) => socket.state === "connecting");
   if (connecting.length > 0 && !closing) {
     const timer = setTimeout(() => {
       if (closing) return;
-      if ([a, b].some((channel) => channel.state === "connecting")) {
+      if ([a, b].some((socket) => socket.state === "connecting")) {
         closeBoth(CLOSE_CODES.internalError, `The other side did not open within ${openTimeoutMs} ms`);
       }
     }, openTimeoutMs);
-    void Promise.all(connecting.map((channel) => opened(channel).catch(() => {}))).then(() => clearTimeout(timer));
+    void Promise.all(connecting.map((socket) => opened(socket).catch(() => {}))).then(() => clearTimeout(timer));
     void done.then(() => clearTimeout(timer));
   }
 
@@ -266,7 +265,7 @@ export interface ForwarderOptions {
  * forwarding. Exported for tests only (not from the package index).
  */
 export class Forwarder {
-  readonly #to: Channel;
+  readonly #to: PortSocket;
   readonly #maxPendingBytes: number;
   readonly #maxQueuedFrames: number;
   readonly #quantumBytes: number;
@@ -308,7 +307,7 @@ export class Forwarder {
   #bytes = 0;
   #yields = 0;
 
-  constructor(to: Channel, options: ForwarderOptions) {
+  constructor(to: PortSocket, options: ForwarderOptions) {
     this.#to = to;
     this.#maxPendingBytes = options.maxPendingBytes;
     this.#maxQueuedFrames = options.maxQueuedFrames;
@@ -405,8 +404,8 @@ export class Forwarder {
   }
 
   /**
-   * Admission: whether the open destination may take a frame now. A package channel answers
-   * synchronously (`DRAINED`); any other channel admits one frame per resolved `whenDrained()`.
+   * Admission: whether the open destination may take a frame now. A package socket answers
+   * synchronously (`DRAINED`); any other socket admits one frame per resolved `whenDrained()`.
    * When it may not, a wait is started (once) that resumes the queue.
    */
   #mayForward(): boolean {
@@ -427,7 +426,7 @@ export class Forwarder {
    */
   #afterForward(): Promise<void> | undefined {
     if (drainedNow(this.#to) === true) return undefined;
-    // Not drained, or a channel that cannot say so synchronously: wait for it.
+    // Not drained, or a socket that cannot say so synchronously: wait for it.
     return this.#waitForDrain();
   }
 
@@ -443,7 +442,7 @@ export class Forwarder {
     this.#waitingForDrain = false;
     this.#drainConfirmed = true;
     // The destination may have closed meanwhile (a close also resolves the drain): `#pump` checks,
-    // and a package channel's drain state is checked again before the next frame.
+    // and a package socket's drain state is checked again before the next frame.
     this.#pump();
     this.#drainConfirmed = false;
   };
@@ -499,9 +498,9 @@ export class Forwarder {
   }
 }
 
-function closed(channel: Channel): Promise<void> {
+function closed(socket: PortSocket): Promise<void> {
   return new Promise((resolve) => {
-    if (channel.state === "closed") resolve();
-    else channel.onClose(() => resolve());
+    if (socket.state === "closed") resolve();
+    else socket.onClose(() => resolve());
   });
 }
