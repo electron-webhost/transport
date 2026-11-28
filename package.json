@@ -13,18 +13,23 @@
     "lint:fix": "pnpm build && oxlint --fix",
     "test": "pnpm build && vitest run",
     "test:pack": "node scripts/pack-smoke.ts",
+    "test:soak": "pnpm build && node --expose-gc soak/run.ts",
     "typecheck": "pnpm build && tsc && pnpm -r run typecheck"
   },
   "devDependencies": {
     "@commitlint/cli": "^21.2.4",
     "@commitlint/config-conventional": "^21.2.4",
+    "@electron-webhost/port-fetch": "workspace:*",
+    "@electron-webhost/port-socket": "workspace:*",
     "@types/node": "^24.19.2",
+    "@types/ws": "^8.18.1",
     "lefthook": "^2.2.2",
     "oxfmt": "^0.74.0",
     "oxlint": "^1.89.0",
     "oxlint-tsgolint": "^7.0.2004",
     "typescript": "^7.0.2",
-    "vitest": "^5.0.5"
+    "vitest": "^5.0.5",
+    "ws": "^8.18.3"
   },
   "devEngines": {
     "packageManager": {

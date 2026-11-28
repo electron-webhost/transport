@@ -89,6 +89,8 @@ pnpm bench --suite smoke
 - `pnpm test:pack` builds and packs each package, checks its file list, installs the tarball in a temporary project, exchanges messages over Node worker-thread ports and type-checks the same consumer. Set `PACK_SMOKE_NODE` to a Node executable to run the ESM consumer on a different Node version.
 - WebSocket integration tests and the [benchmark](bench/transport/README.md) use loopback WebSocket listeners. Benchmark results are written under `bench/transport/results/`.
 
+For reproducible long-running workloads, see the [soak test](docs/testing.md).
+
 ## Publishing
 
 Versions and tags are independent for the two packages. Update the selected package's version and changelog, then run `pnpm check`.
