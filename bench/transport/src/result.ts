@@ -25,7 +25,7 @@ export interface RunResult {
   /** The `--options` this run passed to the packages (`{}`: their defaults; absent in older files). */
   options?: BenchOptions;
   /** Where the run process loaded the packages from (must be their `src/`; older files lack it). */
-  packages?: { channel: string; portFetch: string };
+  packages?: { socket: string; portFetch: string };
   startedAt: string;
   stream?: StreamResult;
   fetch?: FetchResult;
@@ -33,7 +33,7 @@ export interface RunResult {
   sender: ProcessMetrics;
   /**
    * The packages' `stats()` over the measure window (counters as deltas, gauges at the end), per
-   * component: `sender` (the sender's channel), `peer` (the peer's channel), `relay`,
+   * component: `sender` (the sender's socket), `peer` (the peer's socket), `relay`,
    * `relayInner` (the relay's port side), `relayOuter` (its socket side), `client` and `server`
    * (port-fetch). Absent for the raw variant and for package versions without counters.
    */

@@ -7,7 +7,7 @@
  * lateness never lowers the rate: a late timer consumes every frame whose service has ended.
  *
  * `pushFrame()` returns a promise that settles when that frame is consumed (the package variant's
- * handler returns it, so the channel acknowledges the frame only then; the raw variant returns its
+ * handler returns it, so the socket acknowledges the frame only then; the raw variant returns its
  * credit from `consume`, at the same moment). Control items queue behind the frames that arrived
  * before them and cost no time. From `unlimitedFrom(at)` on, frames that start at or after `at` cost
  * nothing (the consumer recovered); a frame already in service finishes its own time.

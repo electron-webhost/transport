@@ -1,5 +1,5 @@
-import type { PortChannelOptions, RelayOptions, WebSocketChannelOptions } from "@repo/channel";
-import type { PortFetchOptions } from "@repo/port-fetch";
+import type { PortFetchOptions } from "@electron-webhost/port-fetch";
+import type { MessagePortSocketOptions, RelayOptions, FromWebSocketOptions } from "@electron-webhost/port-socket";
 
 import type { SendBudget } from "./scheduler.ts";
 import type { CaseSpec } from "./workload.ts";
@@ -7,7 +7,7 @@ import type { CaseSpec } from "./workload.ts";
 export type LinkName = "same-thread" | "worker" | "ws" | "relay";
 export type Variant = "raw" | "package";
 export type Suite = "smoke" | "full";
-/** What the `ws` server's channel sees of its socket: `ws` itself (pausable) or a standard WebSocket (cannot pause). */
+/** What the `ws` server's socket sees of its socket: `ws` itself (pausable) or a standard WebSocket (cannot pause). */
 export type WsReceiver = "pausable" | "standard";
 
 /** What both sides of a run need to know; serializable, so workers and child processes get a copy. */
@@ -30,7 +30,7 @@ export interface RunConfig {
   options: BenchOptions;
   /**
    * `--ws-receiver`: `standard` hides `pause()`/`resume()` of the `ws` server's socket from the
-   * peer's channel (package variant, `ws` and `relay` links), so it behaves as a browser's standard
+   * peer's socket (package variant, `ws` and `relay` links), so it behaves as a browser's standard
    * WebSocket would. Absent: `pausable`.
    */
   wsReceiver?: WsReceiver;
@@ -38,21 +38,21 @@ export interface RunConfig {
 
 /**
  * What `--options` passes to the package variant's constructors, on both ends of the link.
- * `channel` goes to every `channelFromPort()` and `channelFromWebSocket()` the run creates (sender,
+ * `socket` goes to every `socketFromPort()` and `socketFromWebSocket()` the run creates (sender,
  * peer and both relay sides); each implementation ignores the keys it does not know, so
- * `ackCoalesce` only acts on port channels and `sendWithCallback` only on WebSocket channels.
+ * `ackCoalesce` only acts on port sockets and `sendWithCallback` only on WebSocket adapters.
  * `portFetch` goes to `createPortFetch()` and `servePort()` alike, `relay` to `relay()`. Keys given
  * here override the harness's own (`windowBytes` from `--window`, `lowWaterBytes` at half of it).
  * Plain JSON, so it reaches workers and child processes as is.
  */
 export interface BenchOptions {
-  channel?: PortChannelOptions & WebSocketChannelOptions;
+  socket?: MessagePortSocketOptions & FromWebSocketOptions;
   portFetch?: Omit<PortFetchOptions, "timeoutMs" | "headersTimeoutMs" | "idleTimeoutMs">;
   relay?: RelayOptions;
 }
 
 export const SUITES: Record<Suite, { warmupMs: number; measureMs: number }> = {
-  smoke: { warmupMs: 2_000, measureMs: 5_000 },
+  smoke: { warmupMs: 250, measureMs: 750 },
   full: { warmupMs: 10_000, measureMs: 60_000 },
 };
 

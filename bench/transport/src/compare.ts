@@ -5,7 +5,7 @@ import type { ResultFile, RunResult } from "./result.ts";
 import { flattenStats } from "./stats.ts";
 
 /**
- * `pnpm --filter @repo/bench-transport compare <baseline.json> <candidate.json>`: a Markdown table
+ * `pnpm --filter @electron-webhost/bench-transport compare <baseline.json> <candidate.json>`: a Markdown table
  * of the main metrics per (link, case, variant), medians over repeats, with the candidate's change.
  * A percentile difference is a comparison of two distributions, not a per-layer cost. A second
  * table lists the packages' `stats()` counters (medians over repeats) that are non-zero on either side.

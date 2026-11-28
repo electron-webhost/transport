@@ -2,25 +2,23 @@ import { spawn } from "node:child_process";
 import { createInterface } from "node:readline";
 import { fileURLToPath } from "node:url";
 
-import { channelFromWebSocket } from "@repo/channel";
+import { socketFromWebSocket } from "@electron-webhost/port-socket";
 import { WebSocket } from "ws";
 
 import type { RunConfig } from "../config.ts";
-import { type Endpoint, fromChannel, rawFromWs } from "../endpoint.ts";
+import { type Endpoint, fromSocket, rawFromWs } from "../endpoint.ts";
 import { parseJson } from "../guards.ts";
-import { type LinkHandle, wsChannelOptions, wsProtocols } from "./link.ts";
+import { type LinkHandle, webSocketOptions, wsProtocols } from "./link.ts";
 
 /**
  * A `ws` client on this process and a `ws` server in a separate Node process on the loopback
- * interface, permessage-deflate off on both sides: the local baseline for browser ↔ BFF and
- * utility ↔ gateway. Client frames are masked, as any WebSocket client's are.
+ * interface with permessage-deflate off on both sides. Client frames are masked, as any WebSocket client's are.
  */
 export async function startWsServer(
   config: RunConfig,
 ): Promise<{ url: string; peerClose: Promise<unknown>; stop(): Promise<void> }> {
   const child = spawn(
     process.execPath,
-    // The run's own flags (the `@repo/source` condition among them), so the peer loads the same package code.
     [...process.execArgv, fileURLToPath(new URL("./peer-ws-server.ts", import.meta.url)), JSON.stringify(config)],
     {
       stdio: ["ignore", "pipe", "inherit"],
@@ -51,7 +49,7 @@ export async function startWsServer(
 export function connectWs(url: string, config: RunConfig): { socket: WebSocket; endpoint: Endpoint } {
   const socket = new WebSocket(url, wsProtocols(config), { perMessageDeflate: false });
   const endpoint =
-    config.variant === "raw" ? rawFromWs(socket) : fromChannel(channelFromWebSocket(socket, wsChannelOptions(config)));
+    config.variant === "raw" ? rawFromWs(socket) : fromSocket(socketFromWebSocket(socket, webSocketOptions(config)));
   return { socket, endpoint };
 }
 

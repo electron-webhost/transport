@@ -28,7 +28,7 @@ import { corpus, type StreamSpec } from "./workload.ts";
  * The sending side of a stream case. Frames go out on the case's timetable; every 16th (or every
  * `ackEvery`-th) carries the sample flag and the peer acknowledges it, which completes that frame
  * on this side's clock. The raw variant keeps at most `windowBytes` unacknowledged by waiting for
- * the peer's credits; the package variant waits on the channel's own `whenDrained()`.
+ * the peer's credits; the package variant waits on the socket's own `whenDrained()`.
  *
  * The measure window is `measureMs` long on each side's own clock: on the sender it runs from
  * `measureStart` to the end of submission (`measureEnd`, the hooks), on the peer from the `measure`
@@ -45,7 +45,7 @@ export interface StreamResult {
   /**
    * Payload bytes and frames the peer consumed inside its measure window, over that window's length
    * on the peer's clock. With a cancel or a close, the count comes from the acknowledgements on the
-   * sender's clock (no barrier on a closed channel; up to `ackEvery - 1` frames short), over the
+   * sender's clock (no barrier on a closed socket; up to `ackEvery - 1` frames short), over the
    * sender's window, unless the peer's close report brought its own window (then that, as usual).
    */
   goodput: { bytes: number; messages: number; bytesPerSec: number; messagesPerSec: number; measureMs: number };
@@ -67,7 +67,7 @@ export interface StreamResult {
   /** Reverse frames (peer → sender) consumed here during the measure window. */
   reverseConsumed?: { bytes: number; messages: number };
   /**
-   * `cancelAtFrame` or `cancelAtEnd`: the sender's `close()` and how long until its channel reported
+   * `cancelAtFrame` or `cancelAtEnd`: the sender's `close()` and how long until its socket reported
    * closed; frames sent and acknowledged as consumed by then (measure-window sequence numbers), and
    * the wall-clock moment (`Date.now()`) for comparison with the peer's close report.
    */
@@ -153,7 +153,7 @@ export async function runProducer(
   };
   const waitForDrain = async () => {
     const start = performance.now();
-    // A channel's `whenDrained()` resolves on close, so no race with `closed` here: one per wait
+    // A socket's `whenDrained()` resolves on close, so no race with `closed` here: one per wait
     // would pile handlers onto a promise that stays pending until teardown.
     await endpoint.whenDrained?.();
     waitedMs += performance.now() - start;

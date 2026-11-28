@@ -29,7 +29,7 @@ import { corpus } from "./workload.ts";
  * Consumption is strictly in arrival order. A slow consumer stops consuming altogether while it is
  * paused: the frame that finds a pause due and everything after it (frames and control messages
  * alike) wait in a queue, and are consumed, counted, acknowledged and credited only when the pause
- * ends. The package variant's handler returns a promise for queued frames, so the channel holds
+ * ends. The package variant's handler returns a promise for queued frames, so the socket holds
  * their protocol acknowledgements until they are consumed; the raw variant's credit is returned at
  * the same moment, so both variants see the same consumer. A barrier is answered in that same order,
  * after everything that arrived before it was consumed. Without a slow consumer the queue stays
@@ -68,7 +68,7 @@ export interface PeerStats {
    * rate-limited consumer: arrival to consumption, service time included, for every frame (ms).
    */
   gateWaitMs?: ReturnType<Histogram["summary"]>;
-  /** The peer channel's `stats()` over the measure window (package variant). */
+  /** The peer socket's `stats()` over the measure window (package variant). */
   transport?: StatsTree;
   /** `consumer` cases: the rate-limited consumer's queue over the window. */
   consumer?: PeerConsumerStats;

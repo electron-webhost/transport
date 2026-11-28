@@ -1,6 +1,6 @@
 import type { MessagePort as NodeMessagePort } from "node:worker_threads";
 
-import type { Channel } from "@repo/channel";
+import type { PortSocket } from "@electron-webhost/port-socket";
 import type { WebSocket as WsSocket } from "ws";
 
 import { type StatsTree, toStatsTree } from "./stats.ts";
@@ -8,12 +8,12 @@ import { type StatsTree, toStatsTree } from "./stats.ts";
 /**
  * The little the benchmark needs from a transport end: send a frame, receive frames, close. The raw
  * implementations are the transport as is (postMessage / socket.send); the package implementation
- * wraps a `Channel`. Flow control is the caller's business: raw ends have none (the producer keeps
- * a credit window over them), channel ends expose `whenDrained()`.
+ * wraps a `PortSocket`. Flow control is the caller's business: raw ends have none (the producer keeps
+ * a credit window over them), socket ends expose `whenDrained()`.
  */
 export interface Endpoint {
   send(data: string | Uint8Array): void;
-  /** A handler may return a promise; the channel implementation holds its acknowledgement meanwhile. */
+  /** A handler may return a promise; the socket implementation holds its acknowledgement meanwhile. */
   onMessage(handler: (data: string | Uint8Array) => void | Promise<void>): () => void;
   /** The close as this end saw it: code and reason when the transport has them, `error` for a failure. */
   onClose(handler: (info: CloseInfo) => void): () => void;
@@ -22,7 +22,7 @@ export interface Endpoint {
   /** Package variant only: bytes sent but not yet acknowledged / flushed. */
   readonly bufferedAmount?: number;
   whenDrained?(): Promise<void>;
-  /** Package variant only: the channel's `stats()` counters (undefined on a version without them). */
+  /** Package variant only: the socket's `stats()` counters (undefined on a version without them). */
   stats?(): StatsTree | undefined;
 }
 
@@ -85,36 +85,36 @@ export function rawFromWs(socket: WsSocket): Endpoint {
   };
 }
 
-export function fromChannel(channel: Channel): Endpoint {
+export function fromSocket(socket: PortSocket): Endpoint {
   return {
     // A frame scheduled while the other side is tearing down is dropped, not a failure.
     send: (data) => {
-      if (channel.state === "open") channel.send(data);
+      if (socket.state === "open") socket.send(data);
     },
-    onMessage: (handler) => channel.onMessage(handler),
+    onMessage: (handler) => socket.onMessage(handler),
     onClose: (handler) =>
-      channel.onClose((info) =>
+      socket.onClose((info) =>
         handler({
           code: info.code,
           reason: info.reason,
           error: errorText(info.error),
         }),
       ),
-    close: () => channel.close(1000, "benchmark done"),
+    close: () => socket.close(1000, "benchmark done"),
     ready: () =>
-      channel.state === "open"
+      socket.state === "open"
         ? Promise.resolve()
         : new Promise((resolve, reject) => {
-            channel.onOpen(() => resolve());
-            channel.onClose((info) =>
+            socket.onOpen(() => resolve());
+            socket.onClose((info) =>
               reject(info.error instanceof Error ? info.error : new Error("closed before open")),
             );
           }),
     get bufferedAmount() {
-      return channel.bufferedAmount;
+      return socket.bufferedAmount;
     },
-    whenDrained: () => channel.whenDrained(),
-    stats: () => readStats(channel),
+    whenDrained: () => socket.whenDrained(),
+    stats: () => readStats(socket),
   };
 }
 

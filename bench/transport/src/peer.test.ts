@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
 import type { PeerCloseReport } from "./backlog.ts";
 import type { RunConfig } from "./config.ts";
@@ -116,11 +116,15 @@ describe("runPeer slow consumer", () => {
 });
 
 describe("runPeer rate-limited consumer", () => {
+  afterEach(() => vi.useRealTimers());
+
   // 64-byte payloads at 3200 B/s: 20 ms of service each.
   const rate = { bytesPerSec: 3200 };
 
   for (const variant of ["raw", "package"] as const) {
     it(`${variant}: consumes FIFO from one budget; ack, credit and the handler's promise come at consumption`, async () => {
+      vi.useFakeTimers({ toFake: ["performance", "setTimeout", "clearTimeout"] });
+      vi.advanceTimersByTime(1); // Start the measurement after the clock origin.
       const { endpoint, sent, deliver } = fakeEndpoint();
       const peer = runPeer(endpoint, config(variant, undefined, rate));
       void deliver(JSON.stringify({ t: "measure" }));
@@ -136,6 +140,7 @@ describe("runPeer rate-limited consumer", () => {
       void deliver(JSON.stringify({ t: "rpc", id: 9, pad: "" }));
       expect(sent.map((m) => m.t)).toEqual(["rpcr"]);
 
+      await vi.advanceTimersByTimeAsync(20);
       await held[0];
       // Only the first frame is consumed (and, raw, credited) when its promise settles.
       expect(sent.filter((m) => m.t === "ack").map((m) => m.seq)).toEqual([0]);
@@ -143,6 +148,7 @@ describe("runPeer rate-limited consumer", () => {
       expect(sent.filter((m) => m.t === "credit").reduce((n, m) => n + Number(m.bytes), 0)).toBe(
         variant === "raw" ? 72 : 0,
       );
+      await vi.advanceTimersByTimeAsync(40);
       await Promise.all(held);
       // One after the other, 20 ms apart, never in parallel.
       expect(settledAt[0]).toBeGreaterThanOrEqual(15);

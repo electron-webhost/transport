@@ -33,7 +33,7 @@ import { DEFAULT_SEND_BUDGET, type SendBudget } from "./scheduler.ts";
 import { CASES, findCase } from "./workload.ts";
 
 /**
- * `pnpm bench:transport --suite smoke|full [--link <name>] [--case <name>] [--variant raw|package]
+ * `pnpm bench --suite smoke|full [--link <name>] [--case <name>] [--variant raw|package]
  * [--seed n] [--repeat n] [--window bytes] [--send-budget bytes,ms] [--options json | --options-file file.json]
  * [--ws-receiver pausable|standard] [--label text]
  * [--out results/file.json]`. Every (link, case, variant)
@@ -54,7 +54,7 @@ interface Args {
   out: string;
 }
 
-const usage = `Usage: pnpm bench:transport [--suite smoke|full] [--link names] [--case names]
+const usage = `Usage: pnpm bench [--suite smoke|full] [--link names] [--case names]
   [--variant raw|package] [--seed n] [--repeat n] [--window bytes] [--send-budget bytes,ms]
   [--options json | --options-file path] [--ws-receiver pausable|standard] [--label text] [--out file]
 `;
@@ -85,7 +85,7 @@ function parseArgs(argv: string[]): Args | undefined {
   const links: LinkName[] = link
     ? link.split(",").map((l) => expect(l, isLinkName, `link (known: ${LINKS.join(", ")})`))
     : [...LINKS];
-  const caseArg = values.case;
+  const caseArg = values.case ?? (suite === "smoke" ? "terminal,fetch-json-4k" : undefined);
   const cases = caseArg ? caseArg.split(",").map((c) => findCase(c).name) : CASES.map((c) => c.name);
   const wsReceiverArg = values["ws-receiver"];
   const variant = values.variant;
@@ -128,24 +128,15 @@ function isPositive(n: number): boolean {
 function parseOptions(inline: string | undefined, file: string | undefined): BenchOptions {
   if (inline !== undefined && file !== undefined) throw new Error("pass --options or --options-file, not both");
   const text = inline ?? (file === undefined ? "{}" : readFileSync(file, "utf8"));
-  return expect(parseJson(text), isBenchOptions, "options ({ channel?, portFetch?, relay? }, each an object)");
+  return expect(parseJson(text), isBenchOptions, "options ({ socket?, portFetch?, relay? }, each an object)");
 }
-
-/**
- * Node flags for every run process: this process's own, plus the `@repo/source` export condition so
- * the packages are loaded from `src/` as everywhere else in the workspace. Without it Node takes
- * their `default` export, `dist/`, which is whatever was built last (stale, or missing).
- */
-const RUN_EXEC_ARGV = process.execArgv.includes("--conditions=@repo/source")
-  ? process.execArgv
-  : [...process.execArgv, "--conditions=@repo/source"];
 
 function runOne(config: RunConfig, repeat: number): Promise<RunResult> {
   return new Promise((resolvePromise, reject) => {
     const child = spawn(
       process.execPath,
       [
-        ...RUN_EXEC_ARGV,
+        ...process.execArgv,
         fileURLToPath(new URL("./run-one.ts", import.meta.url)),
         JSON.stringify(config),
         String(repeat),

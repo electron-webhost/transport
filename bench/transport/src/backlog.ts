@@ -51,7 +51,7 @@ export interface SenderSample {
   sentFrames: number;
   /** Frames the peer acknowledged as consumed (every frame is acknowledged in these cases). */
   consumedFrames: number;
-  /** Package: the channel's `bufferedAmount`; raw: unacknowledged credit bytes. */
+  /** Package: the socket's `bufferedAmount`; raw: unacknowledged credit bytes. */
   bufferedBytes: number;
   heapUsed: number;
   rss: number;

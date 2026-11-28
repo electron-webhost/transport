@@ -74,11 +74,11 @@ export function isPeerCloseReport(value: unknown): value is PeerCloseReport {
   );
 }
 
-const OPTION_GROUPS = ["channel", "portFetch", "relay"];
+const OPTION_GROUPS = ["socket", "portFetch", "relay"];
 
 /**
- * `{ channel?, portFetch?, relay? }` with objects as values. Only the shape is checked here; the
- * packages validate the values themselves when the channel, client or relay is created.
+ * `{ socket?, portFetch?, relay? }` with objects as values. Only the shape is checked here; the
+ * packages validate the values themselves when the socket, client or relay is created.
  */
 export function isBenchOptions(value: unknown): value is BenchOptions {
   return (

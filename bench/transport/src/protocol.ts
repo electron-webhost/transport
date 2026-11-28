@@ -1,7 +1,7 @@
 /**
  * The application-level wire format every link and variant shares, so raw and package variants
  * carry identical bytes. Data frames are binary with an 8-byte header; everything else is a JSON
- * string. A transport that only moves `string | Uint8Array` (the Channel interface) and a raw
+ * string. A transport that only moves `string | Uint8Array` (the PortSocket interface) and a raw
  * `postMessage`/`socket.send` can both carry these as they are.
  */
 export const HEADER_BYTES = 8;

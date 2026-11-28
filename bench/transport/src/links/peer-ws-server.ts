@@ -1,14 +1,11 @@
-import { CREDIT_SUBPROTOCOL, channelFromWebSocket } from "@repo/channel";
+import { CREDIT_SUBPROTOCOL, socketFromWebSocket } from "@electron-webhost/port-socket";
 import { WebSocketServer } from "ws";
 import type { WebSocket as WsSocket } from "ws";
 
-import { fromChannel, rawFromWs } from "../endpoint.ts";
+import { fromSocket, rawFromWs } from "../endpoint.ts";
 import { expect, isRunConfig, parseJson } from "../guards.ts";
-import { sourcePackages } from "../packages.ts";
 import { runPeer } from "../peer.ts";
-import { wsChannelOptions } from "./link.ts";
-
-sourcePackages();
+import { webSocketOptions } from "./link.ts";
 
 // The server process of the `ws` and `relay` links: one connection, the peer logic on it.
 const config = expect(parseJson(process.argv[2] ?? "{}"), isRunConfig, "run config");
@@ -21,11 +18,9 @@ const server = new WebSocketServer({
   handleProtocols: (protocols) => (protocols.has(CREDIT_SUBPROTOCOL) ? CREDIT_SUBPROTOCOL : false),
 });
 server.on("connection", (socket) => {
-  const channelSocket = config.wsReceiver === "standard" ? withoutPause(socket) : socket;
+  const transport = config.wsReceiver === "standard" ? withoutPause(socket) : socket;
   const endpoint =
-    config.variant === "raw"
-      ? rawFromWs(socket)
-      : fromChannel(channelFromWebSocket(channelSocket, wsChannelOptions(config)));
+    config.variant === "raw" ? rawFromWs(socket) : fromSocket(socketFromWebSocket(transport, webSocketOptions(config)));
   const peer = runPeer(endpoint, config, (report) => process.stdout.write(`PEERCLOSE ${JSON.stringify(report)}\n`));
   socket.once("close", () => peer.stop());
 });
@@ -34,8 +29,8 @@ server.once("listening", () => {
   if (typeof address === "object" && address) process.stdout.write(`LISTENING ws://127.0.0.1:${address.port}\n`);
 });
 /**
- * The `ws` socket as the channel would see a standard `WebSocket` (a browser's): without `pause()`
- * and `resume()`, so it keeps reading whatever the consumer does and the channel's overload rule
+ * The `ws` socket as the socket would see a standard `WebSocket` (a browser's): without `pause()`
+ * and `resume()`, so it keeps reading whatever the consumer does and the socket's overload rule
  * closes it with `4008` instead of pausing it. Everything else is the socket itself.
  */
 function withoutPause(socket: WsSocket): WsSocket {

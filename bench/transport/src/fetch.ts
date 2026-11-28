@@ -1,6 +1,6 @@
 import type { MessagePort as NodeMessagePort } from "node:worker_threads";
 
-import { createPortFetch, fromNodePort, type PortFetch, servePort } from "@repo/port-fetch";
+import { createPortFetch, fromNodePort, type PortFetch, servePort } from "@electron-webhost/port-fetch";
 
 import type { RunConfig } from "./config.ts";
 import { readStats } from "./endpoint.ts";
@@ -13,7 +13,7 @@ import { type StatsTree, statsWindow, toStatsTree } from "./stats.ts";
 import { corpus } from "./workload.ts";
 
 /**
- * Request/response cases over @repo/port-fetch: the peer serves a small Hono-less handler
+ * Request/response cases over @electron-webhost/port-fetch: the peer serves a small request handler
  * (`servePort`), the sender runs a closed loop of `concurrency` requests and measures time to
  * headers and time to completion on its own clock; goodput is body bytes fully read.
  */

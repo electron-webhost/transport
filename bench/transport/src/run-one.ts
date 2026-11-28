@@ -3,7 +3,6 @@ import { runFetchClient } from "./fetch.ts";
 import { expect, isPeerCloseReport, isRunConfig, parseJson } from "./guards.ts";
 import { setupLink } from "./links/index.ts";
 import { type ProcessMetrics, startMetrics } from "./metrics.ts";
-import { sourcePackages } from "./packages.ts";
 import { rates, runProducer, type StreamResult } from "./producer.ts";
 import type { RunResult } from "./result.ts";
 import { sleep } from "./scheduler.ts";
@@ -14,7 +13,10 @@ const config = expect(parseJson(process.argv[2] ?? "{}"), isRunConfig, "run conf
 const repeat = Number(process.argv[3] ?? 0);
 
 async function main(): Promise<RunResult> {
-  const packages = sourcePackages();
+  const packages = {
+    socket: import.meta.resolve("@electron-webhost/port-socket"),
+    portFetch: import.meta.resolve("@electron-webhost/port-fetch"),
+  };
   const startedAt = new Date().toISOString();
   const link = await setupLink(config.link, config);
   const base = {

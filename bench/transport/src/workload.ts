@@ -82,14 +82,14 @@ export interface CaseSpec {
    * consumed (the backlog and recovery measurements need it).
    */
   ackEvery?: number;
-  /** Close the sender's channel after this many data frames (cancel propagation). */
+  /** Close the sender's socket after this many data frames (cancel propagation). */
   cancelAtFrame?: number;
   /**
-   * Close the sender's channel when the measure window ends, with whatever backlog is in flight,
+   * Close the sender's socket when the measure window ends, with whatever backlog is in flight,
    * instead of draining it; the peer reports what it consumed, dropped and still held.
    */
   cancelAtEnd?: boolean;
-  /** Request/response cases run through @repo/port-fetch instead of a stream. */
+  /** Request/response cases run through @electron-webhost/port-fetch instead of a stream. */
   fetch?: FetchSpec;
 }
 
