@@ -1,0 +1,6 @@
+packages:
+  - "packages/*"
+  - "bench/transport"
+
+allowBuilds:
+  lefthook: true

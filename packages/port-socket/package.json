@@ -1,25 +1,51 @@
 {
-  "name": "@repo/channel",
-  "private": true,
+  "name": "@electron-webhost/port-socket",
+  "version": "0.1.0",
+  "description": "WebSocket-like sockets over MessagePort or WebSocket with backpressure and a relay.",
+  "keywords": [
+    "backpressure",
+    "electron",
+    "messageport",
+    "relay",
+    "websocket",
+    "worker-threads"
+  ],
+  "homepage": "https://github.com/electron-webhost/transport/tree/main/packages/port-socket#readme",
+  "bugs": {
+    "url": "https://github.com/electron-webhost/transport/issues"
+  },
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/electron-webhost/transport.git",
+    "directory": "packages/port-socket"
+  },
   "files": [
     "dist",
-    "src",
-    "!src/**/*.test.ts"
+    "LICENSE",
+    "README.md",
+    "CHANGELOG.md"
   ],
   "type": "module",
   "exports": {
     ".": {
-      "@repo/source": "./src/index.ts",
       "types": "./dist/index.d.ts",
-      "default": "./dist/index.js"
+      "import": "./dist/index.js"
     }
+  },
+  "publishConfig": {
+    "access": "public"
   },
   "scripts": {
     "build": "tsc -p tsconfig.build.json",
+    "prepack": "node ../../scripts/prepare-pack.ts && pnpm run build",
     "typecheck": "tsc"
   },
   "devDependencies": {
     "@types/ws": "^8.18.1",
     "ws": "^8.18.3"
+  },
+  "engines": {
+    "node": ">=22"
   }
 }

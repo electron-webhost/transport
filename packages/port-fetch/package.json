@@ -1,21 +1,48 @@
 {
-  "name": "@repo/port-fetch",
-  "private": true,
+  "name": "@electron-webhost/port-fetch",
+  "version": "0.1.0",
+  "description": "Fetch Request/Response over message ports with per-body flow control.",
+  "keywords": [
+    "electron",
+    "fetch",
+    "messageport",
+    "request",
+    "response",
+    "streams",
+    "worker-threads"
+  ],
+  "homepage": "https://github.com/electron-webhost/transport/tree/main/packages/port-fetch#readme",
+  "bugs": {
+    "url": "https://github.com/electron-webhost/transport/issues"
+  },
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/electron-webhost/transport.git",
+    "directory": "packages/port-fetch"
+  },
   "files": [
     "dist",
-    "src",
-    "!src/**/*.test.ts"
+    "LICENSE",
+    "README.md",
+    "CHANGELOG.md"
   ],
   "type": "module",
   "exports": {
     ".": {
-      "@repo/source": "./src/index.ts",
       "types": "./dist/index.d.ts",
-      "default": "./dist/index.js"
+      "import": "./dist/index.js"
     }
+  },
+  "publishConfig": {
+    "access": "public"
   },
   "scripts": {
     "build": "tsc -p tsconfig.build.json",
+    "prepack": "node ../../scripts/prepare-pack.ts && pnpm run build",
     "typecheck": "tsc"
+  },
+  "engines": {
+    "node": ">=22"
   }
 }
