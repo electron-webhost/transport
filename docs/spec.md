@@ -16,7 +16,7 @@ Abort, body cancellation, timeout, early response, stream failure and port closu
 
 ### Known limitations
 
-On Node 26.13.1, constructing a native server-side `Request` with a parent signal registers Undici cleanup work that can accumulate at high request rates. In a 150 s worker test with eight concurrent 4 KiB requests, worker heapUsed peaked at 2,426 MiB and process RSS reached about 3.2 GiB. One 1.6 s stall coincided with removal of about 1.4 million signal followers. After two forced GCs separated by a yield, worker heapUsed fell to 88 MiB while RSS remained at 2,851 MiB. The server keeps native cancellation semantics for request clones and forwarding.
+On Node 26.13.1, constructing a native server-side `Request` with a parent signal registers Undici cleanup work that can accumulate at high request rates. In a 150 s worker test with eight concurrent 4 KiB requests, worker heapUsed peaked at 2,426 MiB and process RSS reached about 3.2 GiB. One 1.6 s stall coincided with removal of about 1.4 million signal followers. After two forced GCs separated by a yield, worker heapUsed fell to 88 MiB while RSS remained at 2,851 MiB. The server keeps native cancellation semantics for request clones and forwarding. Upstream report: [nodejs/undici#6273](https://github.com/nodejs/undici/issues/6273).
 
 ## Sockets and relay
 

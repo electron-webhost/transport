@@ -80,8 +80,8 @@ export function churnResult(sender: ProcessMetrics, worker: ProcessMetrics, requ
     pass: rssDelta <= 384 * MiB && Math.max(senderHeapDelta, workerHeapDelta) <= 256 * MiB,
     bounds: stressBounds["fetch-churn"],
     knownIssue: {
-      reason: "Undici can defer cleanup of native Request signal followers at high request rates.",
-      link: "https://github.com/electron-webhost/transport/blob/main/docs/spec.md#known-limitations",
+      reason: "Undici defers cleanup of native Request signal followers (nodejs/undici#6273).",
+      link: "https://github.com/nodejs/undici/issues/6273",
     },
     measurements: {
       requests,

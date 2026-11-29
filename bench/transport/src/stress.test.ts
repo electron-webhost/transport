@@ -30,7 +30,7 @@ it("gates fetch churn on shared RSS once and the growth of each isolate", () => 
   worker.memory.peak.heapUsed++;
   expect(churnResult(main, worker, 8)).toMatchObject({
     pass: false,
-    knownIssue: { link: expect.stringContaining("#known-limitations") },
+    knownIssue: { link: expect.stringContaining("nodejs/undici/issues/6273") },
   });
   worker.memory.peak.heapUsed--;
   main.memory.peak.rss++;
