@@ -1,6 +1,6 @@
 import { MessageChannel } from "node:worker_threads";
 
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { createPortFetch, type PortFetchOptions } from "./client.ts";
 import { PortClosedError, PortFetchTimeoutError, RemoteFetchError } from "./errors.ts";
@@ -474,7 +474,7 @@ describe("concurrency and failures", () => {
 });
 
 describe("review regressions", () => {
-  it("sends chunks that own their bytes, not views of the whole body (finding 3)", async () => {
+  it("sends chunks that own their bytes, not views of the whole body", async () => {
     const { fetch, clientPort } = connect(() => new Response(new Uint8Array(3 * 1024 * 1024)), {
       serverWindowBytes: 1024 * 1024,
     });
@@ -491,7 +491,7 @@ describe("review regressions", () => {
     }
   });
 
-  it("cancels a response source stuck in read() and releases its lock on client cancel (finding 6)", async () => {
+  it("cancels a response source stuck in read() and releases its lock on client cancel", async () => {
     let cancelled = false;
     let signal: AbortSignal | undefined;
     const source = new ReadableStream<Uint8Array>({
@@ -514,7 +514,7 @@ describe("review regressions", () => {
     expect(source.locked).toBe(false);
   });
 
-  it("stops the upload and releases the window when the server answers before reading it (finding 6)", async () => {
+  it("stops the upload and releases the window when the server answers before reading it", async () => {
     let cancelled = false;
     const source = new ReadableStream<Uint8Array>({
       start: (controller) => controller.enqueue(new Uint8Array(8)),
@@ -534,7 +534,7 @@ describe("review regressions", () => {
     expect(source.locked).toBe(false);
   });
 
-  it("aborts the server request when the upload source fails (finding 6)", async () => {
+  it("aborts the server request when the upload source fails", async () => {
     let signal: AbortSignal | undefined;
     let controller!: ReadableStreamDefaultController<Uint8Array>;
     const source = new ReadableStream<Uint8Array>({
@@ -554,11 +554,10 @@ describe("review regressions", () => {
     controller.error(new Error("upload failed"));
 
     await expect(pending).rejects.toThrow("upload failed");
-    await tick();
-    expect(signal?.aborted).toBe(true);
+    await vi.waitFor(() => expect(signal?.aborted).toBe(true));
   });
 
-  it("headersTimeoutMs bounds the wait for the head only; a streaming body outlives it (finding 7)", async () => {
+  it("headersTimeoutMs bounds the wait for the head only; a streaming body outlives it", async () => {
     let signal: AbortSignal | undefined;
     const slowHead = connect(
       (request) =>
@@ -583,7 +582,7 @@ describe("review regressions", () => {
     await reader.cancel();
   });
 
-  it("idleTimeoutMs ends a body that stalls, with the server aborted (finding 7)", async () => {
+  it("idleTimeoutMs ends a body that stalls, with the server aborted", async () => {
     let signal: AbortSignal | undefined;
     const { write, stream } = manualStream();
     const { fetch } = connect(
@@ -604,13 +603,13 @@ describe("review regressions", () => {
     expect(signal?.aborted).toBe(true);
   });
 
-  it("reports Response.error() (status 0) as a failure instead of hanging (finding 8)", async () => {
+  it("reports Response.error() (status 0) as a failure instead of hanging", async () => {
     const { fetch } = connect(() => Response.error());
 
     await expect(fetch(new Request("http://transport.example/network-error"))).rejects.toBeInstanceOf(RemoteFetchError);
   });
 
-  it("rejects a fetch started after the port closed (finding 9)", async () => {
+  it("rejects a fetch started after the port closed", async () => {
     const { fetch, channel } = connect(() => new Response("never"));
     channel.port2.close();
     await tick(10);
@@ -750,7 +749,7 @@ describe("review regressions", () => {
     expect(readOutcome).toBe("done");
   });
 
-  it("rejects when posting the request throws, with the request cleaned up (finding 9)", async () => {
+  it("rejects when posting the request throws, with the request cleaned up", async () => {
     const channel = new MessageChannel();
     channels.push(channel);
     const broken: Port = {
