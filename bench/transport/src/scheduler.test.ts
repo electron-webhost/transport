@@ -130,9 +130,9 @@ describe("Scheduler", () => {
     const stats = scheduler.stats();
     expect(stats.latenessMs.maxMs).toBeGreaterThanOrEqual(19);
     expect(stats.sendCostMs.maxMs).toBeGreaterThanOrEqual(10);
-    // Node timers run on millisecond loop time, so the 5 ms acknowledgement can land a little early.
+    // Node timers run on millisecond loop time, so each timer can fire up to 1 ms early.
     expect(stats.fromSent.maxMs).toBeGreaterThanOrEqual(14);
-    expect(stats.fromIntended.maxMs).toBeGreaterThanOrEqual(35);
+    expect(stats.fromIntended.maxMs).toBeGreaterThanOrEqual(33);
   });
 
   it("tracks a frame before sending it, so a completion during send is not lost", async () => {
