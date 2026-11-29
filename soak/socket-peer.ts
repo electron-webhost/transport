@@ -16,8 +16,8 @@ export function endpoint(raw: WebSocket | LanePort, op: SocketOp, side: string) 
     lowWaterBytes: windowBytes / 4,
     maxMessageBytes: maxFrame,
     credit: { windowBytes },
-    ackCoalesce: op.coalesce ? { bytes: 4096, frames: 4, delayMs: 2 } : undefined,
-  };
+    ackCoalesce: op.coalesce ? { bytes: 4096, frames: 4, delayMs: 2 } : false,
+  } as const;
   let socket: PortSocket;
   if (!(raw instanceof LanePort)) {
     const send = raw.send.bind(raw);

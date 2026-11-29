@@ -46,7 +46,7 @@ Use `fromEventTargetPort` for DOM ports and `fromElectronPort` for Electron main
 
 ## Connection and validation
 
-`opened(socket)` waits for an open socket. `everOpened` changes synchronously before open callbacks. Port peers exchange `{ t: "open", v: PROTOCOL_VERSION, caps? }`, version 1. Incompatible versions close with protocol error before opening. Peer capabilities are frozen descriptive metadata, not authorization. WebSocket normally uses its own handshake; optional credit mode negotiates a transport protocol, not application authentication.
+`opened(socket)` waits for an open socket. `everOpened` changes synchronously before open callbacks. Port peers exchange `{ t: "open", v: PROTOCOL_VERSION, window?, lowWater?, caps? }`, version 1. Incompatible versions close with protocol error before opening. Peer capabilities are frozen descriptive metadata, not authorization. WebSocket normally uses its own handshake; optional credit mode negotiates a transport protocol, not application authentication.
 
 Validate known frames before changing state/counters: open version/capabilities, data string or Uint8Array with exact safe-integer byte length, nonnegative safe-integer ACK bytes, close integer code 1000–4999 and string reason. Data/ACK before open is invalid. Unknown optional frames are ignored; excess ACK bytes are clamped and counted. Local invalid close codes throw RangeError. Options validate safe-integer windows/limits/quotas, low water at most window, finite timer-compatible durations and cloneable plain capability objects before touching transport resources.
 
@@ -56,7 +56,7 @@ Close codes include normal 1000, protocol 1002, abnormal transport loss 1006, ov
 
 `send()` neither blocks nor drops frames. Producers must await `whenDrained()`. Port bufferedAmount counts sent bytes not yet acknowledged; the default window is 1 MiB, low water half the window. ACK follows completion of every message handler, including promises, carrying slow-consumer pressure upstream. Idle ping/pong runs at one-third of the configured timeout. Port close without a close frame reports abnormal closure.
 
-Optional `ackCoalesce` batches consumed bytes (defaults 32 KiB, 32 frames, 1ms when enabled). It is off by default. Local close flushes pending ACK; remote close/error/timeout clears it. Batching thresholds should be far below the sender's window. ACK means handler completion, not application persistence.
+MessagePort sockets batch ACKs by default. The first of 8192 consumed bytes, 32 consumed frames (including empty frames), or 1 ms after the first pending ACK triggers a flush. Set `ackCoalesce: false` for immediate ACKs. The peer's advertised send window and low-water mark can reduce the byte threshold. Peers omitting the window receive immediate ACKs. Local close flushes pending ACKs; remote close/error/timeout clears them. An ACK records completion of the frame's handlers.
 
 Plain WebSocket bufferedAmount means bytes not yet handed to the network. Drain polling defaults to 5ms with one shared timer per socket while waiters exist. Explicit `sendWithCallback: true` supports ws-style write callbacks; never infer this from function arity. Use it only when every write reliably calls back. Closing settles drain waiters without promising delivery. Plain drain is local progress; end-to-end credit measures peer acknowledgement, still not business-level success.
 

@@ -1,7 +1,7 @@
 // @vitest-environment node
 import { MessageChannel } from "node:worker_threads";
 
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { socketFromPort, fromNodePort, type MessagePortSocket, type MessagePortSocketOptions } from "./message-port.ts";
 import {
@@ -38,7 +38,7 @@ function rawPeer(options: MessagePortSocketOptions = {}) {
 /** `rawPeer()` after the raw side sent a valid `open`. */
 async function openRawPeer(options: MessagePortSocketOptions = {}) {
   const peer = rawPeer(options);
-  peer.post({ t: "open", v: 1 });
+  peer.post({ t: "open", v: 1, window: 1048576 });
   await opened(peer.socket);
   return peer;
 }
@@ -77,6 +77,12 @@ describe("port frames: validation", () => {
     ["a close code above 4999", { t: "close", code: 5000 }],
     ["a fractional close code", { t: "close", code: 1000.5 }],
     ["a close reason that is not a string", { t: "close", code: 1000, reason: 7 }],
+    ["a missing window for lowWater", { t: "open", lowWater: 0 }],
+    ["zero window", { t: "open", window: 0 }],
+    ["undefined advertised window", { t: "open", window: undefined }],
+    ["unsafe window", { t: "open", window: 2 ** 53 }],
+    ["lowWater beyond window", { t: "open", window: 4, lowWater: 5 }],
+    ["fractional lowWater", { t: "open", window: 4, lowWater: 0.5 }],
     ["caps that are not an object", { t: "open", v: 1, caps: "all" }],
     ["a version that is not a positive integer", { t: "open", v: 0 }],
   ])("closes with 1002 on %s, and tells the peer", async (_name, frame) => {
@@ -128,7 +134,7 @@ describe("port frames: validation", () => {
   });
 
   it("accepts a zero-byte frame and a multi-byte string with matching counts", async () => {
-    const peer = await openRawPeer();
+    const peer = await openRawPeer({ ackCoalesce: false });
     const received: unknown[] = [];
     peer.socket.onMessage((data) => {
       received.push(data);
@@ -227,7 +233,7 @@ describe("port handshake", () => {
   it("puts v and caps on the wire", async () => {
     const peer = rawPeer({ capabilities: { x: 1 } });
     await tick();
-    expect(peer.frames[0]).toEqual({ t: "open", v: 1, caps: { x: 1 } });
+    expect(peer.frames[0]).toEqual({ t: "open", v: 1, window: 1048576, caps: { x: 1 } });
   });
 
   it("closes with 1002 and a reason when the peer speaks another major version", async () => {
@@ -251,13 +257,33 @@ describe("port handshake", () => {
 });
 
 describe("ack coalescing", () => {
-  it("acknowledges immediately, one ack per frame, by default", async () => {
-    const peer = await openRawPeer();
+  it("acknowledges each frame immediately for a legacy peer without a window", async () => {
+    const peer = rawPeer({ ackCoalesce: { delayMs: 10000 } });
+    peer.post({ t: "open", v: 1 });
+    await opened(peer.socket);
     peer.socket.onMessage(() => {});
     for (let i = 0; i < 3; i++) peer.post({ t: "data", d: "abc", bytes: 3 });
     await tick();
     expect(framesOfType(peer.frames, "ack")).toHaveLength(3);
     expect(peer.socket.stats()).toMatchObject({ acksSent: 3, acksCoalesced: 0, heldBytes: 0 });
+  });
+
+  it.each([{ windowBytes: 1 }, { windowBytes: 64, lowWaterBytes: 0 }, { windowBytes: 16 }])(
+    "uses the sender's advertised window and drain level: %j",
+    async (options) => {
+      const { a, b } = await portPair(options, { windowBytes: 1048576, ackCoalesce: { delayMs: 10000 } });
+      const bytes = options.windowBytes === 16 ? 4 : 1;
+      a.send(new Uint8Array(bytes));
+      await expect.poll(() => b.stats().acksSent, { timeout: 1000 }).toBe(1);
+      await expect.poll(() => a.bufferedAmount).toBe(0);
+    },
+  );
+
+  it("counts empty frames toward the frame trigger", async () => {
+    const { a, b } = await portPair({}, { ackCoalesce: { delayMs: 10000 } });
+    for (let i = 0; i < 32; i++) a.send("");
+    await expect.poll(() => b.stats().framesReceived).toBe(32);
+    expect(b.stats()).toMatchObject({ acksSent: 1, acksCoalesced: 31, heldFrames: 0 });
   });
 
   it("sends one ack once the byte threshold is reached", async () => {
@@ -284,19 +310,30 @@ describe("ack coalescing", () => {
     expect(b.stats()).toMatchObject({ acksSent: 2, acksCoalesced: 6 });
   });
 
-  it("flushes a small tail after delayMs, so a producer waiting on the window is never stuck", async () => {
-    const { a, b } = await portPair(
-      { windowBytes: 64 },
-      { ackCoalesce: { bytes: 1 << 20, frames: 1000, delayMs: 40 } },
-    );
-    b.onMessage(() => {});
-    a.send(new Uint8Array(64));
-    await tick(10);
-    expect(a.bufferedAmount).toBe(64);
-
-    await a.whenDrained();
-    expect(a.bufferedAmount).toBe(0);
-    expect(b.stats().acksSent).toBe(1);
+  it("flushes a quiet tail at the delay measured from its first consumed frame", async () => {
+    const { a, b } = await portPair({ windowBytes: 64 }, { ackCoalesce: { delayMs: 40 } });
+    async function sendByte() {
+      let off: () => void;
+      const delivered = new Promise<void>((resolve) => {
+        off = b.onMessage(() => resolve());
+      });
+      a.send("x");
+      await delivered;
+      off!();
+    }
+    vi.useFakeTimers();
+    try {
+      await sendByte();
+      vi.advanceTimersByTime(30);
+      await sendByte();
+      vi.advanceTimersByTime(9);
+      expect(b.stats().acksSent).toBe(0);
+      vi.advanceTimersByTime(1);
+      expect(b.stats()).toMatchObject({ acksSent: 1, acksCoalesced: 1 });
+    } finally {
+      vi.useRealTimers();
+    }
+    await expect.poll(() => a.bufferedAmount).toBe(0);
   });
 
   it("never acknowledges bytes whose handlers have not settled", async () => {
@@ -379,7 +416,7 @@ describe("port socket stats", () => {
   });
 
   it("counts frames and bytes both ways", async () => {
-    const { a, b } = await portPair();
+    const { a, b } = await portPair({}, { ackCoalesce: false });
     b.onMessage(() => {});
     a.send("héllo");
     a.send(new Uint8Array(10));

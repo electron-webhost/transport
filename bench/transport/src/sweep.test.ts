@@ -34,7 +34,12 @@ it("applies each coordinate to a fresh configuration", () => {
   expect(sweepPoint(base("channels"), "channels", 2).channels).toBe(2);
   expect(sweepPoint(base("hops"), "hops", 3).relayHops).toBe(3);
   expect(sweepPoint(base("credit"), "credit", 1).options.socket?.credit).toEqual({ windowBytes: 1048576 });
-  expect(sweepPoint(base("ack"), "ack", 8192).options.socket?.ackCoalesce?.bytes).toBe(8192);
+  expect(sweepPoint(base("ack"), "ack", 0).options.socket?.ackCoalesce).toBe(false);
+  expect(sweepPoint(base("ack"), "ack", 8192).options.socket?.ackCoalesce).toEqual({
+    bytes: 8192,
+    frames: 32,
+    delayMs: 1,
+  });
   expect(sweepPoint(base("window"), "window", 4096).windowBytes).toBe(4096);
   expect(() => sweepPoint(base("window"), "chunk", 1)).toThrow("requires a fetch case");
 });

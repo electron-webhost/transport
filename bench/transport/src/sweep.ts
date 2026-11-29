@@ -83,7 +83,10 @@ export function sweepPoint(base: RunConfig, axis: Axis, value: number): RunConfi
     if (f) c.options.portFetch = { ...c.options.portFetch, ackCoalesce: ack };
     else {
       if (c.link === "ws" || c.link === "relay") throw new Error("ACK byte sweep requires a port link");
-      c.options.socket = { ...c.options.socket, ackCoalesce: ack && { ...ack, frames: 65536 } };
+      c.options.socket = {
+        ...c.options.socket,
+        ackCoalesce: ack ? { ...ack, frames: value === 8192 ? 32 : 65536 } : false,
+      };
     }
   } else if (axis === "hops") {
     if (c.link !== "relay") throw new Error("hops requires relay");

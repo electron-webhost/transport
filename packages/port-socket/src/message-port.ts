@@ -35,7 +35,7 @@ export const PROTOCOL_VERSION = 1;
  * Objects with an unknown `t`, and anything that is not an object with a string `t`, are ignored.
  */
 export type PortFrame =
-  | { t: "open"; v?: number; caps?: Record<string, unknown> }
+  | { t: "open"; v?: number; window?: number; lowWater?: number; caps?: Record<string, unknown> }
   | { t: "data"; d: string | Uint8Array; bytes: number }
   | { t: "ack"; bytes: number }
   | { t: "close"; code?: number; reason?: string }
@@ -63,14 +63,11 @@ export interface MessagePortSocketOptions extends FlowControlOptions {
    */
   capabilities?: Record<string, unknown>;
   /**
-   * Acknowledge consumed bytes in batches instead of one `ack` per frame. Off by default (one `ack`
-   * per frame, as soon as its handlers settled). When given, an `ack` goes out once `bytes`
-   * consumed bytes (default 32 KiB) or `frames` consumed frames (default 32) accumulated, or
-   * `delayMs` (default 1) after the first consumed byte that is not yet acknowledged, whichever
-   * comes first. Only consumed bytes are ever acknowledged. The defaults are starting points for
-   * the transport bench, not measured optima.
+   * Batch acknowledgements after handlers settle. Flush at 8 KiB, 32 frames or 1 ms by default.
+   * The peer's advertised send window can lower the byte threshold. A legacy peer gets immediate
+   * acknowledgements. Set false to acknowledge each frame immediately.
    */
-  ackCoalesce?: AckCoalesceOptions;
+  ackCoalesce?: AckCoalesceOptions | false;
 }
 
 export interface AckCoalesceOptions {
@@ -192,8 +189,8 @@ function resolveOptions(options: MessagePortSocketOptions): {
     structuredClone(capabilities);
   }
   let ackCoalesce: AckCoalesce | undefined;
-  if (options.ackCoalesce !== undefined) {
-    const { bytes = 32 * 1024, frames = 32, delayMs = 1 } = options.ackCoalesce;
+  if (options.ackCoalesce !== false) {
+    const { bytes = 8192, frames = 32, delayMs = 1 } = options.ackCoalesce ?? {};
     checkInteger("ackCoalesce.bytes", bytes, 1);
     checkInteger("ackCoalesce.frames", frames, 1);
     checkMs("ackCoalesce.delayMs", delayMs, { positive: false });
@@ -213,7 +210,7 @@ class PortSocketImpl implements MessagePortSocket {
   readonly #closed = new Handlers<[PortSocketCloseInfo]>();
   readonly #unsubscribe: (() => void)[] = [];
   readonly #idleTimeoutMs: number | undefined;
-  readonly #coalesce: AckCoalesce | undefined;
+  #coalesce: AckCoalesce | undefined;
   readonly #stats = emptyStats();
   #idleTimer: ReturnType<typeof setTimeout> | undefined;
   #pingTimer: ReturnType<typeof setInterval> | undefined;
@@ -234,9 +231,13 @@ class PortSocketImpl implements MessagePortSocket {
       ),
     );
     port.start?.();
-    port.postMessage(
-      capabilities ? { t: "open", v: PROTOCOL_VERSION, caps: capabilities } : { t: "open", v: PROTOCOL_VERSION },
-    );
+    port.postMessage({
+      t: "open",
+      v: PROTOCOL_VERSION,
+      window: this.#window.windowBytes,
+      ...(options.lowWaterBytes !== undefined && { lowWater: this.#window.lowWaterBytes }),
+      ...(capabilities && { caps: capabilities }),
+    });
     this.#armIdleTimer();
   }
 
@@ -316,6 +317,16 @@ class PortSocketImpl implements MessagePortSocket {
         if (version !== PROTOCOL_VERSION) {
           this.#protocolError(`the peer speaks v${version}, this side v${PROTOCOL_VERSION}`);
           return;
+        }
+        if (frame.window === undefined) this.#coalesce = undefined;
+        else if (this.#coalesce) {
+          // Below the threshold, the unacknowledged tail must fit at or below the sender's drain mark.
+          const low = frame.lowWater ?? Math.floor(frame.window / 2);
+          this.#coalesce.bytes = Math.min(
+            this.#coalesce.bytes,
+            Math.max(1, Math.floor((frame.window - low) / 2)),
+            low + 1,
+          );
         }
         if (frame.caps !== undefined) this.peerCapabilities = Object.freeze({ ...frame.caps });
         this.state = "open";
@@ -476,7 +487,7 @@ class ProtocolError extends Error {}
  * something to ignore (not an object with a string `t`, or an unknown `t`), and a `ProtocolError`
  * thrown for a malformed known frame:
  *
- * - `open`: `v` absent or a positive integer; `caps` absent or a plain object.
+ * - `open`: `v` absent or a positive integer; `caps` absent or a plain object. Optional sender window and low water satisfy 0 <= L <= W, W > 0.
  * - `data`: `d` a string or a `Uint8Array`; `bytes` a non-negative safe integer equal to the
  *   payload's byte length (UTF-8 for strings).
  * - `ack`: `bytes` a non-negative safe integer (clamped to what is outstanding by the receiver).
@@ -489,6 +500,11 @@ function isPortFrame(value: unknown): value is PortFrame {
   switch (value.t) {
     case "open": {
       const v = "v" in value ? value.v : undefined;
+      const window = "window" in value ? value.window : undefined;
+      if ("window" in value && !(isByteCount(window) && window > 0))
+        throw new ProtocolError("open: window must be a positive safe integer");
+      if ("lowWater" in value && !(isByteCount(window) && isByteCount(value.lowWater) && value.lowWater <= window))
+        throw new ProtocolError("open: lowWater must be an integer in 0..window");
       const caps = "caps" in value ? value.caps : undefined;
       if (v !== undefined && !(isByteCount(v) && v >= 1)) throw new ProtocolError("open: v must be a positive integer");
       if (caps !== undefined && !isRecord(caps)) throw new ProtocolError("open: caps must be an object");

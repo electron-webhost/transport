@@ -578,6 +578,7 @@ class WebSocketAdapter implements PortSocket {
       this.#flushAcks();
     } else if (this.#ackTimer === undefined) {
       this.#ackTimer = setTimeout(this.#flushAcks, this.#credit.ackDelayMs);
+      if (typeof this.#ackTimer === "object") this.#ackTimer.unref?.();
     }
   }
 
