@@ -1,6 +1,6 @@
 {
   "name": "@electron-webhost/port-socket",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "WebSocket-like sockets over MessagePort or WebSocket with backpressure and a relay.",
   "keywords": [
     "backpressure",

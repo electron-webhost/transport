@@ -1,6 +1,6 @@
 {
   "name": "@electron-webhost/port-fetch",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Fetch Request/Response over message ports with per-body flow control.",
   "keywords": [
     "electron",
