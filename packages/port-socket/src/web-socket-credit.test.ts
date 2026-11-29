@@ -274,11 +274,11 @@ describe("WebSocket credit: sending", () => {
   });
 
   it.each([
-    ["the default 1 MiB window, unset: half of it, as before", 1 * MiB, undefined, 512 * KiB],
+    ["the default 1 MiB window, unset: half of it", 1 * MiB, undefined, 512 * KiB],
     ["a 4 MiB window, unset: half of it", 4 * MiB, undefined, 2 * MiB],
     ["a 4 MiB window, a smaller explicit mark: the mark", 4 * MiB, 256 * KiB, 256 * KiB],
     ["a 4 MiB window, a larger explicit mark: capped at half the window", 4 * MiB, 3 * MiB, 2 * MiB],
-    ["a 1 MiB window, the explicit old default: unchanged", 1 * MiB, 512 * KiB, 512 * KiB],
+    ["a 1 MiB window, explicit 512 KiB mark", 1 * MiB, 512 * KiB, 512 * KiB],
     ["a 64 KiB window, unset: half of it", 64 * KiB, undefined, 32 * KiB],
   ])("derives the low-water mark from the peer's window: %s", async (_, window, lowWaterBytes, mark) => {
     const ws = new FakeSocket();
@@ -315,7 +315,7 @@ describe("WebSocket credit: sending", () => {
     expect(await sendWhileDrained(socket, MiB)).toBe(1);
   });
 
-  it("keeps one large message in flight on the default window, as before", async () => {
+  it("keeps one large message in flight on the default window", async () => {
     const ws = new FakeSocket();
     const socket = socketFromWebSocket(ws);
     ws.peerOpen(MiB);
@@ -1286,7 +1286,7 @@ describe("WebSocket credit: overload rule", () => {
     expect(socket.state).toBe("closed");
   });
 
-  it("is unchanged in plain mode: the message just received counts", () => {
+  it("includes the incoming message in the plain-mode byte limit", () => {
     const ws = new FakeSocket();
     ws.protocol = "";
     const socket = socketFromWebSocket(ws, { maxPendingBytes: 1024 });
@@ -1328,7 +1328,7 @@ describe("relay into a WebSocket with a smaller credit window", () => {
     await source.whenDrained();
     source.send(new Uint8Array(8 * 1024));
     await tick(30);
-    // Before the fix the relay forwarded it at once and the standard socket closed with 4008.
+    // The relay holds the frame while the destination is above low water.
     expect(a.state).toBe("open");
     expect(link.stats().aToB).toMatchObject({ frames: 0, heldBytes: 8 * 1024 });
 
@@ -1359,7 +1359,7 @@ describe("relay into a WebSocket with a smaller credit window", () => {
     await Promise.all([opened(source), opened(near)]);
     const link = relay(near, b);
 
-    // `a` is a standard socket (cannot pause): before the fix the relay drove it to 4008.
+    // The standard socket at `a` relies on the relay to respect destination credit.
     const releases: (() => void)[] = [];
     const received: number[] = [];
     a.onMessage((data) => {

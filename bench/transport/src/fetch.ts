@@ -35,7 +35,7 @@ export function servePeer(port: NodeMessagePort, config: RunConfig): { close(): 
   const chunk = corpus(Math.max(1, chunkBytes || bytes), config.seed, "random");
   let json =
     config.caseSpec.fetch?.kind !== "json" ? "" : JSON.stringify({ data: "x".repeat(Math.max(0, bytes - 12)) });
-  // Keep the historical JSON benchmark fixture; churn measures exactly 4096 wire bytes per response.
+  // Pad the churn response body to exactly 4096 bytes.
   if (config.caseSpec.name === "fetch-churn") json = json.padEnd(bytes);
   let metrics = startMetrics();
   let metricsResult: ProcessMetrics | undefined;
@@ -132,7 +132,7 @@ export async function runFetchClient(
         }),
   );
   const clientStats = statsWindow(() => sumStats(clients.map((client) => readStats(client))));
-  const origin = "http://bench.local";
+  const origin = "http://bench.invalid";
   const upload = spec.kind === "upload" ? corpus(spec.chunkBytes, config.seed, "random") : undefined;
 
   const one = async (

@@ -7,7 +7,7 @@ export interface PortSocket {
    */
   readonly everOpened: boolean;
   /**
-   * Bytes sent but not yet taken by the other side (acknowledged for a port, flushed for a socket).
+   * Unacknowledged bytes on a port or credit WebSocket, or locally buffered bytes on a plain WebSocket.
    * A producer that writes faster than the consumer reads must `await whenDrained()` before sending
    * more; `send()` itself never blocks and never drops.
    */

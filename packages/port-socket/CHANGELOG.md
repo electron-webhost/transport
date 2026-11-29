@@ -2,5 +2,5 @@
 
 ## 0.1.0
 
-- Publish the ESM `PortSocket` API for message ports and WebSockets, with ordered bidirectional relay and drain notification.
-- Support end-to-end WebSocket credit when both peers negotiate `port-socket.credit.v1`.
+- ESM message port and WebSocket adapters with drain notification and an ordered, bidirectional relay.
+- Message port ACK batching and end-to-end WebSocket credit with the negotiated `port-socket.credit.v1` subprotocol.

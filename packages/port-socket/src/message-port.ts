@@ -64,8 +64,8 @@ export interface MessagePortSocketOptions extends FlowControlOptions {
   capabilities?: Record<string, unknown>;
   /**
    * Batch acknowledgements after handlers settle. Flush at 8 KiB, 32 frames or 1 ms by default.
-   * The peer's advertised send window can lower the byte threshold. A legacy peer gets immediate
-   * acknowledgements. Set false to acknowledge each frame immediately.
+   * The peer's advertised send window can lower the byte threshold. A peer that omits its window gets
+   * immediate acknowledgements. Set false to acknowledge each frame immediately.
    */
   ackCoalesce?: AckCoalesceOptions | false;
 }

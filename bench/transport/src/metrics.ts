@@ -40,7 +40,7 @@ export interface ProcessMetrics {
    * process (both threads, plus V8's GC and compiler threads). Use `threadCpu` to tell them apart.
    */
   cpu: CpuMetrics;
-  /** The calling thread only (`process.threadCpuUsage()`, Node 23.9+; absent on older Node). */
+  /** The calling thread only (`process.threadCpuUsage()`, when available). */
   threadCpu?: CpuMetrics;
   memory: { samples: number; peak: MemorySample; last: MemorySample; baseline: MemorySample };
   allocationSamples?: number;

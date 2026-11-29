@@ -181,7 +181,7 @@ export class ReceiveBudget {
   }
 
   /**
-   * `receiver` got its end with `bytes` still queued: they now count as `endedBytes` too, until
+   * `receiver` got its end with `bytes` still queued: they count as `endedBytes` too, until
    * they are removed through the returned share or `receiver` is garbage-collected.
    */
   ended(receiver: BodyReceiver, bytes: number): EndedShare | undefined {
@@ -264,7 +264,7 @@ export class AckCoalescer {
     if (typeof this.#timer === "object" && typeof this.#timer.unref === "function") this.#timer.unref();
   }
 
-  /** `receiver` flushed or stopped acknowledging; it is no longer due. */
+  /** Remove a receiver with no pending acknowledgement. */
   forget(receiver: BodyReceiver): void {
     this.#due.delete(receiver);
   }
@@ -362,8 +362,7 @@ export class BodyReceiver {
   }
 
   /**
-   * The sender sent its last chunk. It no longer waits for credit, so acks would reach nobody: they
-   * stop here, with what is pending dropped, while the queue can still be read.
+   * A body end discards pending acknowledgements. Queued chunks remain readable.
    */
   end(): void {
     if (this.#ended || this.#done) return;

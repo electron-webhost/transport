@@ -284,7 +284,7 @@ class WebSocketAdapter implements PortSocket {
   #pendingFrames = 0;
   #paused = false;
   #error: unknown;
-  /** `close()` was called: a late credit `open` no longer opens the socket. */
+  /** A pending local close takes precedence over a credit `open`. */
   #closeRequested = false;
   /** Local close must read on, but a saturated receiver must not retain more message handlers. */
   #droppingIncoming = false;
@@ -643,8 +643,8 @@ class WebSocketAdapter implements PortSocket {
     void Promise.allSettled(pending).then(() => this.#settled(bytes));
     // The message count has no credit to respect (credit counts bytes, and an empty message 0), so
     // it is checked the same way in both modes, including the message just received. In credit mode
-    // reaching it closes the adapter even on a pausable WebSocket: a paused socket no longer
-    // reads the peer's acknowledgements either, so a handler that waits for its own `whenDrained()`
+    // reaching it closes the adapter even on a pausable WebSocket: pausing also
+    // blocks the peer's acknowledgements, so a handler that waits for its own `whenDrained()`
     // would never settle and the socket would never resume (a hang with no close and no error).
     const overFrames = this.#pendingFrames >= this.#maxPendingFrames;
     if (this.#paused) {
@@ -686,7 +686,7 @@ class WebSocketAdapter implements PortSocket {
     this.#fail(CLOSE_CODES.overloaded, reason);
   }
 
-  /** A frame's handlers settled: it is no longer pending; a paused socket resumes at half both limits. */
+  /** Release the pending frame and resume a paused socket at or below half of both limits. */
   #settled(bytes: number): void {
     this.#pendingBytes = Math.max(0, this.#pendingBytes - bytes);
     this.#pendingFrames = Math.max(0, this.#pendingFrames - 1);

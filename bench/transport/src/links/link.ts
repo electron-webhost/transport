@@ -45,12 +45,9 @@ export function wsProtocols(config: RunConfig): string[] {
 }
 
 /**
- * Options for a WebSocket adapter of this run: low water at half the window (in credit mode the
- * package derives it from the peer's window), the send callback on, then `--options`. Every caller
- * wraps a `ws` package socket, whose `send(data, cb)` calls back once the frame is written, so
- * `sendWithCallback: true` is safe here and keeps the mode earlier results were measured with (the
- * package default became `false`). Never pass it for Node's built-in WebSocket: it ignores the
- * callback and drain would wait forever.
+ * Plain mode uses half the configured window as low water. Credit mode uses the peer's window.
+ * The benchmark's `ws` sockets call back on write completion. Run options can override either
+ * setting. Node's built-in WebSocket requires polling because it ignores write callbacks.
  */
 export function webSocketOptions(config: RunConfig): FromWebSocketOptions {
   // In credit mode the low water follows the peer's credit window unless set (half of it), so the

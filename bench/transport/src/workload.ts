@@ -22,8 +22,8 @@ export function corpus(bytes: number, seed: number, kind: "random" | "text" = "r
   const out = new Uint8Array(bytes);
   if (kind === "text") {
     const pattern = new TextEncoder().encode(
-      "\x1b[32m$\x1b[0m ls -la /home/user/project \u7ec8\u7aef\u8f93\u51fa emoji 🚀 line\r\n" +
-        "drwxr-xr-x  12 user staff   384 Oct 27 10:00 .\r\n",
+      "\x1b[32m$\x1b[0m ls -na ./fixtures/project \u7ec8\u7aef\u8f93\u51fa emoji 🚀 line\r\n" +
+        "drwxr-xr-x  12 1000  1000   384 Oct 27 10:00 .\r\n",
     );
     for (let i = 0; i < bytes; i++) out[i] = pattern[i % pattern.length] ?? 0;
   } else {

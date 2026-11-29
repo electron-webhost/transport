@@ -4,8 +4,8 @@ import { checkInteger, now } from "./options.ts";
  * Flow control for transports without backpressure of their own (`postMessage`): the sender counts
  * the bytes of every data frame it posts, the receiver acknowledges the bytes of every frame once
  * its handlers have taken it, and the sender reports the difference as `bufferedAmount`. A producer
- * keeps `bufferedAmount` under `windowBytes` by awaiting `whenDrained()`, which resolves once the
- * outstanding bytes fall to `lowWaterBytes` (half the window unless given).
+ * waits for `whenDrained()` to send from at or below `lowWaterBytes` (half the window by default).
+ * Sending a whole message can take `bufferedAmount` above `windowBytes`.
  *
  * A plain WebSocket has the socket's own `bufferedAmount` (how much is still unsent) and TCP
  * backpressure underneath; its credit mode (`CREDIT_SUBPROTOCOL`) reuses `SendWindow` for consumer

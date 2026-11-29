@@ -99,8 +99,7 @@ export interface SchedulerStats {
   /**
    * Tracked frames still waiting for completion when the run was cut short (`censor()`: a cancel or
    * a close). Each is recorded in `fromIntended`/`fromSent` at its age then, a lower bound of its
-   * latency, so the percentiles do not lose the slowest frames; this counts them. Absent in files
-   * from before censoring.
+   * latency, so the percentiles do not lose the slowest frames; this counts them.
    */
   censored?: number;
 }
@@ -241,7 +240,7 @@ export class Scheduler {
   /**
    * The run was cut short at `now` (a cancel or a close): every frame still pending is recorded at
    * its age (`now - intendedAt`, `now - sentAt`) as a lower bound of its latency, counted in
-   * `censored`, and no longer pending.
+   * `censored`, and removed from the pending set.
    */
   censor(now: number): void {
     for (const frame of this.#pending.values()) {

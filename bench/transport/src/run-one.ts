@@ -185,7 +185,7 @@ async function addPeerClose(stream: StreamResult, pending: Promise<unknown>): Pr
   }
 }
 
-/** Drops absent components; `undefined` when none has counters (raw variant, old package build). */
+/** Drops absent components; `undefined` when none exposes counters. */
 function collect(parts: Record<string, StatsTree | number | undefined>): Record<string, StatsTree> | undefined {
   const out: Record<string, StatsTree> = {};
   for (const [key, value] of Object.entries(parts)) {

@@ -257,7 +257,7 @@ describe("port handshake", () => {
 });
 
 describe("ack coalescing", () => {
-  it("acknowledges each frame immediately for a legacy peer without a window", async () => {
+  it("acknowledges each frame immediately when the peer omits its window", async () => {
     const peer = rawPeer({ ackCoalesce: { delayMs: 10000 } });
     peer.post({ t: "open", v: 1 });
     await opened(peer.socket);

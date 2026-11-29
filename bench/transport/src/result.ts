@@ -17,7 +17,7 @@ export interface RunResult {
   suite: Suite;
   seed: number;
   repeat: number;
-  /** `sendBudget` is absent in files from before the cooperative send loop (not comparable on bulk latency). */
+  /** Compare bulk latency only for runs with matching, recorded send budgets. */
   params: {
     point?: { axis: string; value: number };
     profile?: "cpu" | "heap";
@@ -28,9 +28,9 @@ export interface RunResult {
     sendBudget?: SendBudget;
     wsReceiver?: WsReceiver;
   };
-  /** The `--options` this run passed to the packages (`{}`: their defaults; absent in older files). */
+  /** The `--options` this run passed to the packages (`{}` selects their defaults). */
   options?: BenchOptions;
-  /** Where the run process resolved the workspace packages. Older files lack this field. */
+  /** Where the run process resolved the workspace packages. */
   packages?: { socket: string; portFetch: string };
   startedAt: string;
   stream?: StreamResult;
@@ -41,7 +41,7 @@ export interface RunResult {
    * The packages' `stats()` over the measure window (counters as deltas, gauges at the end), per
    * component: `sender` (the sender's socket), `peer` (the peer's socket), `relay`,
    * `relayInner` (the relay's port side), `relayOuter` (its socket side), `client` and `server`
-   * (port-fetch). Absent for the raw variant and for package versions without counters.
+   * (port-fetch). Absent for the raw variant and for components without counters.
    */
   stats?: Record<string, StatsTree>;
   allocations?: ReturnType<typeof import("./allocation-count.ts").allocationResult>;
@@ -55,7 +55,7 @@ export interface ResultFile {
   environment: Environment;
   /** `--label`, to tell result files apart (for example the options or the package build under test). */
   label?: string;
-  /** `--options`, as given; every run also records its own copy. Absent in files from before the option. */
+  /** `--options`, as given; every run also records its own copy. */
   options?: BenchOptions;
   summary?: { key: string; metrics: Estimates; noisy: boolean; invalid: boolean }[];
   runs: RunResult[];

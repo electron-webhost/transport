@@ -131,7 +131,7 @@ export function createPortFetch(port: Port, options: PortFetchOptions = {}): Por
   const complete = (id: number, entry: Pending) => {
     if (entry.finished) return;
     entry.finished = true;
-    // The response is done, so the server no longer reads the request body (an early reply, e.g. a 413).
+    // A completed response ends the upload, including an early reply such as a 413.
     entry.pump?.cancel();
     entry.window?.release();
     // What is queued can still be read, but the server is done with this body: no more acks.

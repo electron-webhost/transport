@@ -10,10 +10,8 @@
  */
 
 /**
- * The protocol's major version, carried by every `request` head as `v` (a head without one is
- * version 1, which is what it spoke before the field existed). A server answers a head with a
- * different version with an `error` of code `"protocol"`: both ends must speak the same major
- * version. Changes that old peers can ignore (a new optional field, a new frame type) keep it.
+ * The client sends its major version in `request.v`. An absent version means 1. The server
+ * answers an unsupported major version with an `error` of code `"protocol"`.
  */
 export const PROTOCOL_VERSION = 1;
 
@@ -78,7 +76,7 @@ export interface AckMessage {
   bytes: number;
 }
 
-/** Client → server: the client no longer wants the response; the server aborts the request. */
+/** Client → server: the client cancels the response and the server aborts the request. */
 export interface CancelMessage {
   type: "cancel";
   id: number;
@@ -186,7 +184,6 @@ export function parsePortMessage(value: unknown, receiver?: Receiver): ParsedFra
   }
   switch (type) {
     case "request": {
-      // Heads from before the field existed are version 1, the protocol they spoke.
       if ((frame.v ?? 1) !== PROTOCOL_VERSION) {
         return {
           ok: false,
@@ -303,5 +300,5 @@ function show(value: unknown): string {
 export const DEFAULT_WINDOW_BYTES = 1024 * 1024;
 /** Default cap on requests in flight per connection, on each side. */
 export const DEFAULT_MAX_CONCURRENT_REQUESTS = 256;
-/** Default budget for body bytes received but not yet consumed, per connection (README, Budgets). */
+/** Default budget for body bytes received but not yet consumed, per connection. */
 export const DEFAULT_MAX_QUEUED_BYTES = 8 * 1024 * 1024;

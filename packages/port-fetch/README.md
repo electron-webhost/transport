@@ -8,7 +8,7 @@ Stream Fetch requests and responses over a message port, independently of Electr
 npm install @electron-webhost/port-fetch
 ```
 
-The package ships ESM and TypeScript declarations and has no runtime dependencies or Electron peer dependency. Node 22 is the supported minimum. Older versions may work but are not tested. For TypeScript consumers, include Node declarations (`@types/node`) for the `worker_threads` adapter.
+The package is ESM-only, ships TypeScript declarations, and has no runtime dependencies or Electron peer dependency. Node 22 is the supported minimum. For TypeScript consumers, include Node declarations (`@types/node`) for the `worker_threads` adapter.
 
 ## Serve and fetch
 
@@ -30,7 +30,7 @@ try {
 }
 ```
 
-`createPortFetch(port, options?)` returns a function taking a `Request` and resolving to a `Response` at headers. `servePort(port, handler, options?)` calls the handler once per request. `fetch.stats()` and `server.stats()` return snapshots. `server.close()` stops listening and fails in-flight requests with the remote code `closed`. The owner closes the underlying ports.
+`createPortFetch(port, options?)` returns a function of type `PortFetchClient`. Its call signature is `(request: Request) => Promise<Response>`, and the promise resolves at response headers. `servePort(port, handler, options?)` returns a `PortServer` and calls the handler with each admitted `Request`. The handler returns a `Response` or `Promise<Response>`. `fetch.stats()` and `server.stats()` return snapshots. `server.close()` stops listening and fails in-flight requests with the remote code `closed`. The owner closes the underlying ports.
 
 For a DOM port, wrap its event shape and preserve the unsubscribe functions:
 
@@ -57,30 +57,39 @@ function fromDomPort(port: MessagePort): Port {
 
 ## Protocol and failure behavior
 
-Requests and body frames carry IDs. Protocol version and frame shape are validated before state changes. Unknown optional frames do not grant capabilities. Malformed frames, invalid byte counts and exceeded budgets produce explicit errors rather than uncontrolled allocation. Error codes and configurable budgets are declared in the exported types and protocol implementation; callers should inspect structured errors rather than parse log strings.
+Each frame names its request by ID. The server checks the protocol version on the request head. A malformed request head with a usable ID gets a protocol error even if there is no live request for that ID. For other known frame types, a malformed or wrong-direction frame fails only the matching live request.
 
-AbortSignal, response-body cancellation, timeout, port closure, early response and stream errors clean up both sides idempotently. Cancellation propagates to the handler's request signal and should continue to upstream fetch. Closing a port prevents new requests. Header/request limits and body lifetime are distinct: long-lived streaming bodies must not inherit an arbitrary short request-header deadline.
+Aborting the client's request or cancelling a live response body signals the server. Pass the handler's `request.signal` to downstream work. A response that completes during upload stops the upload. Closing the physical port fails live requests and prevents new fetches.
 
 ## Flow control
 
-Each body has its own acknowledgement window. A sender pauses upstream reads when unacknowledged bytes fill that window. Consumption returns credit. Optional ACK coalescing batches consumed bytes using byte/delay thresholds; it changes notification overhead, not message ordering or body contents. Keep batching thresholds comfortably below the sender's window to avoid throughput stalls. Tune using representative small/large/streaming/cancellation workloads, comparing repeated runs.
+Each sender reserves byte credit before posting a chunk. When the window is full, it can read a source chunk but must wait for credit before posting more bytes. The receiver returns credit as the consumer reads. By default each consumed chunk is acknowledged immediately, subject to the receive budget. To batch ACKs, pass `ackCoalesce: { bytes, delayMs }`: `bytes` is a positive safe integer and `delayMs` is finite from 0 through 2³¹ − 1. Each side shares one flush timer across its bodies. Keep the byte threshold below the peer's window to avoid relying on the timer for progress.
 
-Copy outgoing chunks into exactly sized Uint8Array buffers. Structured cloning a subarray can clone the whole backing buffer. Transport is not promised to be zero-copy. Electron MessagePortMain transfers ports, not arbitrary ArrayBuffers: call postMessage with one argument. Transfer-list experiments on Electron 45 can fail or silently deliver null and must not be used as a production optimization.
+The sender copies each outgoing body chunk into a frame-sized `Uint8Array`. Structured cloning a subarray can clone the entire backing buffer. The Electron adapter posts body frames with one argument. Its transfer list accepts ports only.
 
 Adapters handle event shape and start semantics. Electron utility ports are transferred after spawn. The transport itself neither chooses application origins nor authenticates senders; host mapping and trust checks belong outside the package.
 
 ## Limits and errors
 
-`headersTimeoutMs`, `idleTimeoutMs` and `timeoutMs` respectively bound header wait, body inactivity and whole-request duration. They produce PortFetchTimeoutError (name TimeoutError, phase identifying the stage) and cancel both ends. Unset body/total limits allow indefinite SSE. Port closure produces PortClosedError; remote failures produce RemoteFetchError with code and remoteName. PortBusyError identifies its budget and rejects before sending.
+All three client timeouts are off by default. `headersTimeoutMs` bounds the wait for response headers. `idleTimeoutMs` starts at headers for a response with a body and resets on each incoming body chunk. `timeoutMs` covers the request through response completion on the wire. Each accepts a finite positive duration up to 2³¹ − 1 ms. A timeout cancels the request and rejects the fetch or errors its response stream with `PortFetchTimeoutError` (`name: "TimeoutError"`, `phase: "headers" | "idle" | "total"`).
 
-Protocol version is 1; absent request v means 1. Headers are arrays of pairs preserving repeated Set-Cookie. Messages are request, request-chunk, request-end, response, response-chunk, response-end, ack, cancel and error, all keyed by a nonnegative safe-integer ID. Unknown frames/invalid IDs are ignored and counted. Known malformed or wrong-direction frames fail only the matching live request. Late frames for completed requests are ignored. Validate duplicate headers/end frames, body-before-headers and body contradicting hasBody. Excess ACKs clamp to outstanding bytes.
+A physical port closure produces `PortClosedError`. A remote failure produces `RemoteFetchError` with a message and optional string values for `code` and `remoteName`. The remote stack stays on the sender. Local admission failure produces `PortBusyError` with `budget` (`"requests"` or `"unread"`) and `maxConcurrentRequests`. A refused fetch sends no frame. A server at capacity returns the remote code `busy`.
 
-Limits are 256 header pairs totaling 65,536 UTF-16 code units, status 200–599, status text up to 1,024 code units, method length 1–64, URL at most 65,536 code units, boolean hasBody, real Uint8Array chunks and nonnegative safe-integer byte counts. Error reason/message truncate to 2,048 code units, code to 64 characters and name to 128. Error codes include busy, protocol, fetch-failed, invalid-status, body-failed and closed; unknown codes pass through as strings. Errors contain no remote stack.
+Each wire frame has a `type` and a nonnegative safe-integer `id`. A `request` head carries `v` (version 1 by default), `method`, `url`, `headers` and boolean `hasBody`. A `response` head carries `status`, `statusText`, `headers` and `hasBody`. Headers are arrays of string pairs preserving repeated `Set-Cookie` fields. Body frames are `request-chunk` or `response-chunk` with a `Uint8Array` in `chunk`, followed by `request-end` or `response-end`. A bodyless head has no chunk or end frames. The client sends no request body for GET or HEAD. An `ack` carries a nonnegative safe-integer `bytes` count, clamped to outstanding credit. Unknown types and invalid IDs are ignored and counted.
 
-Concurrent requests default to 256 on each end with no waiting queue. Count until response end/failure, not until the caller consumes all bytes. Queued unread bytes default to 8 MiB per connection. Above that budget, backlogged bodies withhold ACKs; bodies consumed promptly continue acknowledging. One body exceeding the budget violates flow control. Sender window must not exceed receiver maxQueuedBytes.
+A head permits up to 256 header pairs totaling 65,536 UTF-16 code units. The method is 1–64 code units, URL at most 65,536, status an integer from 200 through 599, and status text at most 1,024 code units. A `cancel` may carry a string `reason`. An `error` carries `message` and optional `code` and `name`. The parser truncates reason and message to 2,048 code units, code to 64 and name to 128. Defined error codes are `busy`, `protocol`, `fetch-failed`, `invalid-status`, `body-failed` and `closed`. Other string codes pass through.
 
-Completed unread responses no longer count as concurrent requests, so the client also rejects new fetches with budget unread when their retained bytes exceed maxQueuedBytes. Reading/canceling returns budget immediately. A FinalizationRegistry, where available, reclaims abandoned completed streams' accounting without canceling requests; do not rely on collection timing. Streaming bodies use ACK bounds instead. Client unread bytes are bounded by maxQueuedBytes plus maxConcurrentRequests times the peer window; server uploads are discarded after completed responses.
+Both sides accept the following positive safe-integer limits:
 
-Window defaults to 1 MiB and maxChunkBytes defaults to the window. Larger chunks split. ACK follows consumption rather than arrival. Port-fetch ackCoalesce uses `{ bytes, delayMs }` and a single timer per connection, not per body; it has no frame-count option. Completed/terminated senders discard pending ACKs. Every termination cancels upstream reads, releases reader locks/credit, clears timers/listeners and settles once, including early responses during upload. GET/HEAD never carry a body. Stats report frame types, ignored/invalid frames, protocol errors, bytes, ACK coalescing/clamping/withholding, credit waits, current/peak queues, requests and busy rejections.
+| Option                  | Default       | Applies to                                                                                                                                             |
+| ----------------------- | ------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `windowBytes`           | 1 MiB         | Unacknowledged bytes per outgoing body. Keep this within the peer's `maxQueuedBytes`.                                                                  |
+| `maxChunkBytes`         | `windowBytes` | Largest outgoing chunk frame. Cannot exceed the window.                                                                                                |
+| `maxConcurrentRequests` | 256           | In-flight requests per connection, through response completion or failure. There is no waiting queue.                                                  |
+| `maxQueuedBytes`        | 8 MiB         | Unread incoming body bytes per connection. Above this threshold, backlogged bodies withhold ACKs. A single body exceeding the limit fails its request. |
+
+Completed responses release their request slots. While their combined unread bytes exceed `maxQueuedBytes`, the client refuses new fetches with budget `"unread"`. Reading or cancelling returns those bytes immediately. A `FinalizationRegistry`, where available, also reclaims accounting for abandoned completed bodies. With cooperative senders, the client backlog is bounded by `maxQueuedBytes + maxConcurrentRequests × peer windowBytes`. The server discards unread upload data when its response completes.
+
+`PortStats` includes per-type frame counts, body bytes, ignored and invalid frames, protocol errors, ACK batching and clamping, waits for credit, current and peak queued bytes, and admission refusals.
 
 The [shared transport contract](https://github.com/electron-webhost/transport/blob/main/docs/spec.md) also ships in the package as `dist/spec.md`.

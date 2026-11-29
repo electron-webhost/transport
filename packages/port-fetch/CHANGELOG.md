@@ -2,5 +2,5 @@
 
 ## 0.1.0
 
-- Publish the ESM fetch client, request handler and structural port adapters.
-- Multiplex streamed requests and responses with per-body byte credit, cancellation, timeouts and resource counters.
+- ESM Fetch client and server for message ports, with Node and Electron adapters.
+- Multiplexed request and response bodies with per-body byte credit, cancellation, timeouts and connection budgets.

@@ -22,7 +22,7 @@ export interface Endpoint {
   /** Package variant only: bytes sent but not yet acknowledged / flushed. */
   readonly bufferedAmount?: number;
   whenDrained?(): Promise<void>;
-  /** Package variant only: the socket's `stats()` counters (undefined on a version without them). */
+  /** Package variant only: the socket's counters, if it exposes `stats()`. */
   stats?(): StatsTree | undefined;
 }
 
@@ -128,10 +128,7 @@ export function fromSocket(socket: PortSocket): Endpoint {
   };
 }
 
-/**
- * `stats()` of anything that has one. Looked up at run time rather than trusted from the type, so
- * the harness also runs against package versions that predate the counters (a baseline build).
- */
+/** Reads a counter snapshot when the measured component exposes `stats()`. */
 export function readStats(source: object): StatsTree | undefined {
   const stats: unknown = Reflect.get(source, "stats");
   return typeof stats === "function" ? toStatsTree(Reflect.apply(stats, source, [])) : undefined;

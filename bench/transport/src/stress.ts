@@ -220,7 +220,7 @@ export async function probe(config: RunConfig, link: LinkHandle): Promise<Stress
     windowBytes: config.windowBytes,
     ...config.options.portFetch,
   });
-  const get = (path: string) => fetch(new Request("http://bench.local/" + path));
+  const get = (path: string) => fetch(new Request("http://bench.invalid/" + path));
   // Warm native fetch/stream code before measuring retention.
   await (await get("download?bytes=1")).arrayBuffer();
   const baseline = await collected();
