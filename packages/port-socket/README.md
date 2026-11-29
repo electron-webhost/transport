@@ -1,6 +1,6 @@
 # @electron-webhost/port-socket
 
-Send text and binary messages over Node `worker_threads` ports, DOM `MessagePort`, Electron `MessagePortMain` (structural adapter), or WebSocket. The package works independently of Electron and includes a backpressured, bidirectional relay.
+Send ordered text and binary messages over Node `worker_threads` ports, DOM `MessagePort`, Electron `MessagePortMain` (structural adapter), or WebSocket, or relay between two sockets with backpressure. The package works without Electron. For HTTP-style Fetch requests over a message port, use `@electron-webhost/port-fetch`.
 
 ## Install
 
@@ -44,54 +44,102 @@ await left.whenDrained();
 left.close();
 ```
 
-Use `fromEventTargetPort` for DOM ports and `fromElectronPort` for Electron main or utility ports. `socketFromWebSocket(ws, options?)` accepts a browser WebSocket, Node's global WebSocket or a `ws` client or server socket. With TypeScript DOM declarations that restrict native `WebSocket.send` to ArrayBuffer-backed views, the native socket does not satisfy `WebSocketLike` directly. In Electron main, the `ws` client also type-checks when DOM declarations are in scope. `socketFromPort` returns a `MessagePortSocket`, which extends `PortSocket` with `peerCapabilities`. Supply `MessagePortSocketOptions` or `FromWebSocketOptions` to the corresponding factory. `relay(a, b, options?)` accepts any two `PortSocket` instances, including ends that are still connecting.
+- `fromEventTargetPort` adapts DOM ports and `fromElectronPort` adapts Electron main or utility ports.
+- `socketFromPort(port, options?)` returns a `MessagePortSocket` (extending `PortSocket` with `peerCapabilities`) and accepts `MessagePortSocketOptions`.
+- `socketFromWebSocket(ws, options?)` accepts a browser WebSocket, Node's global WebSocket, or a `ws` client or server socket, with `FromWebSocketOptions`. TypeScript's DOM declarations type native `WebSocket.send` as accepting only ArrayBuffer-backed views, so a native WebSocket does not type-check as `WebSocketLike` without a cast. A `ws` client type-checks even with DOM declarations in scope, as in Electron main.
+- `relay(a, b, options?)` accepts any two `PortSocket` instances, including ends that are still connecting.
 
 ## Connection and validation
 
-`opened(socket): Promise<void>` resolves when the socket opens and rejects if it closes first. `everOpened` changes synchronously before open callbacks. Port peers send an `open` frame with `t: "open"` and `v: PROTOCOL_VERSION` (1). On receipt, an omitted `v` means 1. The `capabilities` option supplies the optional `caps` field, a structured-cloneable plain object. The peer exposes a shallow-frozen copy as `peerCapabilities`. Applications decide which operations to authorize.
+`opened(socket): Promise<void>` resolves when the socket opens and rejects if it closes first. `everOpened` changes synchronously before open callbacks.
 
-An `open` may advertise the sender's `window` (positive safe integer W) and `lowWater` (safe integer L from 0 through W). L requires W and defaults to `floor(W / 2)`. A `data` frame carries `d` (string or `Uint8Array`) and `bytes` (exact UTF-8 or binary byte length). An `ack` carries a nonnegative safe-integer `bytes`. A `close` may carry an integer `code` in 1000–4999 and a string `reason`. The `ping` and `pong` frames have only the `t` discriminator. Unknown types are ignored. A malformed known frame, an incompatible handshake version, or data/ACK before open closes the port socket with protocol error 1002. Excess ACK credit is clamped and counted.
+Port peers send `open` with `t: "open"` and `v: PROTOCOL_VERSION` (1); omitted `v` means 1. `capabilities` supplies the optional `caps` field (a structured-cloneable plain object), exposed by the peer as a shallow-frozen `peerCapabilities`. Applications decide which operations to authorize.
 
-`CLOSE_CODES` includes `normal` (1000), `protocolError` (1002), `abnormal` (1006), `messageTooBig` (1009), `internalError` (1011), `idleTimeout` (4000) and `overloaded` (4008). Port and relay `close()` reject codes outside the integer range 1000–4999 with `RangeError`. For WebSocket transmission, `sendableCloseCode` passes through 1000 and 3000–4999, maps 1002/1009/1011 to 4002/4009/4011, and maps other transport codes (including 1006) to 4006. Close reasons are truncated on character boundaries to 123 UTF-8 bytes. If the underlying WebSocket throws on close, the adapter retries without a reason. If that throws too, it reports abnormal closure locally.
+Port wire frames:
+
+- `open`: optional `window` (positive safe integer `W`) and `lowWater` (safe integer `L` from 0 through `W`); `L` requires `W` and defaults to `floor(W / 2)`.
+- `data`: `d` (string or `Uint8Array`) and `bytes` (exact UTF-8 or binary byte length).
+- `ack`: nonnegative safe-integer `bytes`; excess credit is clamped and counted.
+- `close`: optional integer `code` in 1000–4999 and string `reason`.
+- `ping`, `pong`: `t` discriminator only.
+
+Unknown types are ignored. A malformed known frame, incompatible version, or data/ACK before open closes the port socket with protocol error 1002.
+
+### Close codes
+
+| `CLOSE_CODES`   | Code | WebSocket `sendableCloseCode` |
+| --------------- | ---- | ----------------------------- |
+| `normal`        | 1000 | 1000                          |
+| `protocolError` | 1002 | 4002                          |
+| `abnormal`      | 1006 | 4006                          |
+| `messageTooBig` | 1009 | 4009                          |
+| `internalError` | 1011 | 4011                          |
+| `idleTimeout`   | 4000 | 4000                          |
+| `overloaded`    | 4008 | 4008                          |
+
+`sendableCloseCode` passes through 1000 and 3000–4999, maps 1002/1009/1011 to 4002/4009/4011, and maps other transport codes (including 1006) to 4006. Port and relay `close()` reject codes outside integer 1000–4999 with `RangeError`. Close reasons truncate on character boundaries to 123 UTF-8 bytes. If WebSocket close throws, the adapter retries without a reason; if that throws too, it reports abnormal closure locally.
 
 ## Backpressure
 
-`send()` neither blocks nor drops frames. Producers must await `whenDrained()`. Port bufferedAmount counts sent bytes not yet acknowledged; `windowBytes` defaults to 1 MiB and `lowWaterBytes` to `floor(windowBytes / 2)`. ACK follows completion of every message handler, including promises, carrying slow-consumer pressure upstream. Port heartbeat is off by default. With `idleTimeoutMs` set, a valid incoming frame resets the idle timer. After open, pings run every `max(1, floor(idleTimeoutMs / 3))` ms. Port close without a close frame reports abnormal closure.
+`send()` neither blocks nor drops frames; producers must await `whenDrained()`.
 
-MessagePort sockets batch ACKs by default. The first of 8192 consumed bytes, 32 consumed frames (including empty frames), or 1 ms after the first pending ACK triggers a flush. Set `ackCoalesce: false` for immediate ACKs. With `ackCoalesce: { bytes?, frames?, delayMs? }`, omitted values use the defaults above. The effective byte threshold is `min(bytes, max(1, floor((W - L) / 2)), L + 1)` for the advertised W and L. Peers omitting the window receive immediate ACKs. Local close flushes pending ACKs; remote close/error/timeout clears them. An ACK records completion of the frame's handlers.
+### MessagePort
 
-Plain WebSocket bufferedAmount means bytes not yet handed to the network. The default `lowWaterBytes` is 512 KiB. The polling interval `drainPollMs` defaults to 5 ms with one shared timer per socket while waiters exist. `sendWithCallback` defaults to false. Set it to true for ws-style write callbacks. Use it only when every write reliably calls back. Closing settles drain waiters without promising delivery. Plain drain is local progress; end-to-end credit measures peer acknowledgement, still not business-level success.
+`bufferedAmount` counts sent bytes not yet acknowledged (`windowBytes` defaults to 1 MiB, `lowWaterBytes` to `floor(windowBytes / 2)`). An acknowledgement (ACK) follows completion of every message handler, including promises, carrying slow-consumer pressure upstream. Heartbeat is off by default; with `idleTimeoutMs`, a valid incoming frame resets the idle timer, and post-open pings run every `max(1, floor(idleTimeoutMs / 3))` ms. Closing without a close frame reports abnormal closure.
+
+### ACK coalescing
+
+MessagePort sockets coalesce ACKs by default, flushing at the first of 8192 consumed bytes, 32 consumed frames (including empty frames), or 1 ms after the first pending ACK. Pass `ackCoalesce: false` for immediate ACKs, or `ackCoalesce: { bytes?, frames?, delayMs? }` (omitted fields use those defaults). Effective byte threshold is `min(bytes, max(1, floor((W - L) / 2)), L + 1)` for advertised `W` and `L`; peers omitting the window receive immediate ACKs. Local close flushes pending ACKs; remote close, error, or timeout clears them.
+
+### Plain WebSocket
+
+`bufferedAmount` counts bytes not yet handed to the network; `lowWaterBytes` defaults to 512 KiB, `drainPollMs` to 5 ms (one shared timer per socket while waiters exist), and `sendWithCallback` to false (enable for `ws`-style write callbacks only when every write reliably calls back). Closing settles drain waiters without promising delivery. Plain drain is local progress; end-to-end credit measures peer acknowledgement, still not business-level success.
 
 ## Receive bounds and credit
 
-WebSocket `maxPendingBytes` defaults to 1 MiB and `maxPendingFrames` to 32,768. In plain mode, equality reaches either limit, including the incoming message if its handlers are still pending. Async handlers retain pending frames. A pausable socket pauses at the limit and resumes when both counts fall to half. Already decoded messages and one buffered network chunk can still arrive, so `maxMessageBytes` bounds a single decoded application message (UTF-8 bytes for text). It accepts a nonnegative safe integer and defaults to no limit. The `ws` server's `maxPayload` option bounds messages before delivery to the adapter. Nonpausable sockets close with 4008 on overload.
+WebSocket `maxPendingBytes` defaults to 1 MiB and `maxPendingFrames` to 32,768. In plain mode, equality reaches either limit, including the incoming message if its handlers remain pending; async handlers retain pending frames. Pausable sockets pause at the limit and resume when both counts fall to half; nonpausable sockets close with 4008 on overload. Decoded messages and one buffered network chunk can still arrive, so `maxMessageBytes` (nonnegative safe integer, default no limit) bounds one decoded message (UTF-8 bytes for text); `ws` server `maxPayload` bounds messages earlier.
 
-Message-count limits bound empty/tiny frames that consume no byte credit but still allocate memory. In WebSocket credit mode, reaching the frame limit closes with 4008 even on a pausable socket: pausing would also block ACK control messages and deadlock handlers waiting for drain. Byte overload can still pause. In plain mode, handlers must not retain a pending promise while waiting for another message on the same socket if receive pausing could block that message.
+Message-count limits bound empty or tiny frames that consume no byte credit but allocate memory. In credit mode, reaching the frame limit closes with 4008 even on pausable sockets (pausing would block ACK controls and deadlock drain waiters); byte overload can still pause. In plain mode, handlers must not retain a pending promise while waiting for another message on the same socket if pausing could block it.
 
-Local overload/size/protocol failure stops further parsing/delivery and ACKs while closing; do not continue accepting frames after the failure boundary. Credit mode is explicitly negotiated on both peers; application payloads and transport control frames remain distinct. Peer window, protocol and credit values are validated. The transport limits outstanding work, not the application's authorization or message schema.
+A local overload, size, or protocol failure closes the socket; frames that arrive after the failure are not parsed, delivered, or acknowledged. Credit mode is explicitly negotiated on both peers, keeping payloads and control frames distinct. Peer window, protocol, and credit values are validated. The transport limits outstanding work, not application authorization or message schema.
 
 ## Relay
 
-Relay preserves message order and propagates close/error semantics while awaiting destination readiness and drain. The connecting byte budget applies until the destination opens. The frame-count limit also applies while an open destination is backpressured. Empty frames count toward frame limits. Relay does not add an application hello or authentication exchange. Neither relay forwarding nor drain proves that the destination application processed/persisted a message; require an application acknowledgement when that matters.
+`relay` preserves message order and propagates close/error semantics while awaiting destination readiness and drain:
 
-The defaults are `openTimeoutMs: 10000`, `maxPendingBytes: 1048576` and `maxQueuedFrames: 32768`. While connecting, a frame may exceed the byte budget when zero bytes are held. When bytes are already held, exceeding the byte budget closes both sides with 1011. Exceeding the frame limit closes both with 4008. Both byte and frame limits apply per direction. The relay checks `quantumBytes` (64 KiB) and `quantumMs` (1 ms) between whole frames and yields when either is reached. A peer close follows its queued data unless the application includes its code in `abortCodes` (empty by default). Local failures and `link.close()` stop both directions immediately. Await `link.done` for both ends to close.
+| Option            | Default   | Role                                                     |
+| ----------------- | --------- | -------------------------------------------------------- |
+| `openTimeoutMs`   | `10000`   | Initial wait for destination open.                       |
+| `maxPendingBytes` | `1048576` | Per-direction connecting byte budget until open.         |
+| `maxQueuedFrames` | `32768`   | Per-direction frame limit (connecting or backpressured). |
+| `quantumBytes`    | `64 KiB`  | Bytes forwarded between yields.                          |
+| `quantumMs`       | `1 ms`    | Time slice between yields.                               |
+| `abortCodes`      | empty     | Close codes that abort forwarding immediately.           |
+
+While connecting, one frame may exceed the byte budget when zero bytes are held; otherwise exceeding it closes both sides with 1011. Exceeding the frame limit closes both sides with 4008 (empty frames count). Peer close follows queued data unless in `abortCodes`. Local failures and `link.close()` stop both directions immediately; await `link.done` for both ends to close.
+
+`relay` adds no application hello or authentication exchange. Forwarding and drain do not prove the destination processed or persisted a message; require an application acknowledgement when that matters.
 
 ## Diagnostics and tuning
 
-`stats()` exposes transport/flow-control counters, protocol failures, clamped acknowledgements and queue state. Read counter semantics in the exported types; distinguish cumulative counters from current held-frame gauges. Configure windows, low water, maximum message/pending sizes, timeouts and scheduling quotas for representative workloads. Benchmark slow consumers, recovery and cancellation as well as peak throughput.
+`stats()` exposes transport/flow-control counters, protocol failures, clamped acknowledgements, and queue state; distinguish cumulative counters from current held-frame gauges in exported types. Tune windows, low-water marks, message/pending limits, timeouts, and scheduling quotas for representative workloads, and benchmark slow consumers, recovery, cancellation, and peak throughput.
 
-Window sizes, frame limits, ACK byte/frame thresholds and `quantumBytes` are positive safe integers. A port's `lowWaterBytes` is a safe integer from 0 through `windowBytes`. WebSocket `lowWaterBytes` and `maxMessageBytes` allow zero. WebSocket `maxPendingBytes` must be positive, while relay `maxPendingBytes` can be zero. All byte limits use safe integers. Durations are finite milliseconds through 2³¹ − 1. ACK `delayMs` and relay `quantumMs` allow zero. `idleTimeoutMs`, `drainPollMs` and `openTimeoutMs` must be positive when supplied.
+- **Positive safe integers**: window sizes, frame limits, ACK byte/frame thresholds, `quantumBytes`, WebSocket `maxPendingBytes`.
+- **Safe integer `0` through `windowBytes`**: port `lowWaterBytes`.
+- **Nonnegative safe integers** (zero allowed; all byte limits use safe integers): WebSocket `lowWaterBytes`, `maxMessageBytes`, relay `maxPendingBytes`.
+- **Durations** (finite ms through 2³¹ − 1): ACK `delayMs` and relay `quantumMs` allow zero; `idleTimeoutMs`, `drainPollMs`, and `openTimeoutMs` must be positive when supplied.
 
 ## Credit negotiation and port limitations
 
-The receive bounds above apply to the WebSocket adapter. The port socket has no independent receive byte/frame limit: its window constrains cooperative senders, and zero-byte messages consume no credit. An untrusted port peer plus retained handler promises can grow memory without bound. Enforce application message-count limits or a bounded relay when accepting such peers.
+### Port receive limitations
 
-WebSocket credit uses CREDIT_SUBPROTOCOL (`port-socket.credit.v1`) negotiated in HTTP upgrade. The client offers it only to known supporting servers; the server selects it only when offered. Deploy support on the server first. Offering a subprotocol that the server does not select can fail the handshake; ws without an explicit handleProtocols may select the first offer regardless of application support. Never offer this protocol to an unrelated gateway.
+The receive bounds above apply to the WebSocket adapter. Port sockets have no independent receive byte/frame limit: the window constrains cooperative senders, and zero-byte messages consume no credit. Untrusted port peers plus retained handler promises can grow memory without bound; enforce application message-count limits or a bounded relay.
 
-With the negotiated protocol each side sends `{ t: "open", v: 1, window: W }` and remains connecting until it receives the peer open. W is the local receive window, `credit.windowBytes`, default 1 MiB. Negotiation enables the mode. `credit.ackCoalesce` accepts optional `bytes`, `frames` and `delayMs`. Defaults are `max(1, floor(W / 4))` bytes, 32 frames and 1 ms. Drain low water defaults to `floor(peerWindow / 2)` and an explicit `lowWaterBytes` can lower it. Closing rejects opening waits and releases drain waits; late open cannot reopen a closing socket.
+### WebSocket credit mode
 
-A control message is a U+0000 prefix followed by the JSON for an open or `{ t: "ack", bytes }`. Application strings starting with U+0000 escape it by doubling; binary frames are unchanged. Control messages are bounded to 1 KiB of UTF-8 including the prefix before parsing, independently of application maxMessageBytes. Invalid controls, incompatible versions, duplicate open or data/ACK before open fail with protocol error and stop delivery. Unknown optional types are ignored. With a `ws` server, set `maxPayload` to bound incoming payloads before the adapter sees them.
-
-Send preserves whole messages, so a single message can cross the credit window. Credit-mode receive byte overload compares pending bytes before that message against max(maxPendingBytes, twice the receive window); memory also includes the largest message. Use `maxMessageBytes` to bound that contribution. Frame limits still include the incoming frame and close on overload. Local failures carry error and stop relay immediately; receiving a peer close code alone remains an ordinary close.
+- **Negotiation**: Credit uses `CREDIT_SUBPROTOCOL` (`port-socket.credit.v1`) in HTTP upgrade. Clients offer it only to known supporting servers; servers select it only when offered. Deploy server support first: an unselected subprotocol can fail the handshake, while `ws` without explicit `handleProtocols` may select the first offer regardless of support. Never offer this protocol to an unrelated gateway.
+- **Handshake and defaults**: Negotiated peers send `{ t: "open", v: 1, window: W }` and stay connecting until receiving peer `open`. `W` is `credit.windowBytes` (default 1 MiB). `credit.ackCoalesce` optional `bytes`, `frames`, and `delayMs` default to `max(1, floor(W / 4))` bytes, 32 frames, and 1 ms. Drain low-water mark defaults to `floor(peerWindow / 2)`; an explicit `lowWaterBytes` can only lower it, since a higher value is capped at that default. Closing rejects opening waits and releases drain waits; late `open` cannot reopen a closing socket.
+- **Control framing**: Control messages prefix JSON for `open` or `{ t: "ack", bytes }` with U+0000; application strings starting with U+0000 double it, and binary frames stay unchanged. Controls are bounded to 1 KiB of UTF-8 including the prefix before parsing, independently of `maxMessageBytes`. Invalid controls, incompatible versions, duplicate `open`, or data/ACK before `open` fail with protocol error and stop delivery. Unknown optional types are ignored. Set `ws` server `maxPayload` to bound incoming payloads before the adapter sees them.
+- **Whole-message sends and overload**: `send()` preserves whole messages, so one message can cross the window. Credit-mode receive byte overload compares pending bytes before that message against `max(maxPendingBytes, twice the receive window)`; memory also includes the largest message, so bound it with `maxMessageBytes`. Frame limits include the incoming frame and close on overload. Local failures carry `error` and stop relay immediately; a peer close code alone remains an ordinary close.
 
 The [shared transport contract](https://github.com/electron-webhost/transport/blob/main/docs/spec.md) also ships in the package as `dist/spec.md`.
