@@ -87,21 +87,34 @@ export async function resources() {
   return { active, timers: timers.size };
 }
 
-export function memory() {
+export async function memory() {
   if (!globalThis.gc) throw new Error("Run with --expose-gc");
+  globalThis.gc();
+  await turn();
   globalThis.gc();
   const { heapUsed, external, arrayBuffers } = process.memoryUsage();
   return { heapUsed, external, arrayBuffers };
 }
 
-export function recordHeap(report: Report, main: Sample, worker: Sample) {
-  report.heap.push({ index: report.index, main, worker });
+export function recordHeap(report: Report, main: Sample, worker: Sample, rss: number) {
+  report.heap.push({ index: report.index, main, worker, rss });
+  const warm = report.heap[0];
+  const tail = report.heap.slice(-3);
+  if (tail.length < 3) return;
+  const MiB = 1024 ** 2;
+  const rssLimit = warm.rss + Math.max(256 * MiB, warm.rss / 4);
+  if (tail.every((entry) => entry.rss > rssLimit) && (report.heap.at(-4)?.rss ?? 0) <= rssLimit) {
+    const warning = `checkpoint ${report.index}: three consecutive post-GC RSS samples above ${rssLimit} bytes`;
+    report.warnings.push(warning);
+    console.warn(warning);
+  }
   for (const side of ["main", "worker"] as const) {
-    const baseline = report.heap[0][side].heapUsed;
-    const limit = baseline + Math.max(baseline * 0.25, 16 * 1024 ** 2);
-    const tail = report.heap.slice(-3).map((entry) => entry[side].heapUsed);
-    if (tail.length === 3 && tail.every((bytes) => bytes > limit)) {
-      equal(side + " consecutive post-GC samples above " + limit, tail, []);
+    for (const metric of ["heapUsed", "external", "arrayBuffers"] as const) {
+      const baseline = warm[side][metric];
+      const limit = baseline + (metric === "arrayBuffers" ? 4 * MiB : Math.max(baseline / 4, 16 * MiB));
+      const samples = tail.map((entry) => entry[side][metric]);
+      if (samples.every((bytes) => bytes > limit))
+        equal(side + " consecutive post-GC " + metric + " above " + limit, samples, []);
     }
   }
 }

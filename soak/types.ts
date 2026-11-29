@@ -44,7 +44,9 @@ export interface Report {
   recent: Operation[];
   inFlight: Operation[];
   peakLanes: number;
-  heap: { index: number; main: Sample; worker: Sample }[];
+  waveRss: { index: number; peakRss: number }[];
+  warnings: string[];
+  heap: { index: number; rss: number; main: Sample; worker: Sample }[];
   resources?: { main: Census; worker: Census };
   failure?: string;
   failedIndex?: number;

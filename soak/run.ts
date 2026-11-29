@@ -1,6 +1,7 @@
 import { createHash, randomBytes } from "node:crypto";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
+import { setImmediate as turn } from "node:timers/promises";
 import { parseArgs } from "node:util";
 
 import { deadline, delay, durationMs, equal, generator, memory, recordHeap, resources } from "./checks.ts";
@@ -67,6 +68,8 @@ async function run<T extends Operation>(
     inFlight: [],
     peakLanes: 0,
     heap: [],
+    waveRss: [],
+    warnings: [],
     status: "running",
   };
   summary.projects[name] = current = report;
@@ -98,7 +101,18 @@ async function run<T extends Operation>(
     report.phase = "wave " + ops[0].index + "–" + report.index;
     report.recent = [...report.recent, ...ops].slice(-32);
     if (warm === undefined) planHash.update(JSON.stringify(ops) + "\n");
-    await deadline(report.phase, () => load.wave(ops, launch), 15_000);
+    const sample = { index: report.index, peakRss: process.memoryUsage.rss() };
+    report.waveRss.push(sample);
+    const observe = () => {
+      sample.peakRss = Math.max(sample.peakRss, process.memoryUsage.rss());
+    };
+    const timer = setInterval(observe, 25);
+    try {
+      await deadline(report.phase, () => load.wave(ops, launch), 15_000);
+    } finally {
+      clearInterval(timer);
+      observe();
+    }
     equal("all wave lanes settled", report.inFlight.length, 0);
     return ops.length;
   }
@@ -113,7 +127,9 @@ async function run<T extends Operation>(
       Object.values(report.outcomes).reduce((a, b) => a + b, 0),
       report.index,
     );
-    recordHeap(report, memory(), await deadline("worker GC", host.memory));
+    const [main, worker] = await Promise.all([memory(), deadline("worker GC", host.memory)]);
+    await turn();
+    recordHeap(report, main, worker, process.memoryUsage.rss());
     if (report.heap.length % 20 === 1) save();
   }
   for (let i = 0; i < load.warmWaves; i++) await wave(16, i);
