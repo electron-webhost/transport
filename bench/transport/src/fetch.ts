@@ -33,8 +33,10 @@ export interface FetchResult {
 export function servePeer(port: NodeMessagePort, config: RunConfig): { close(): void } {
   const { bytes, chunkBytes } = config.caseSpec.fetch ?? { bytes: 0, chunkBytes: 0 };
   const chunk = corpus(Math.max(1, chunkBytes || bytes), config.seed, "random");
-  const json =
+  let json =
     config.caseSpec.fetch?.kind !== "json" ? "" : JSON.stringify({ data: "x".repeat(Math.max(0, bytes - 12)) });
+  // Keep the historical JSON benchmark fixture; churn measures exactly 4096 wire bytes per response.
+  if (config.caseSpec.name === "fetch-churn") json = json.padEnd(bytes);
   let metrics = startMetrics();
   let metricsResult: ProcessMetrics | undefined;
   let transport: StatsTree | undefined;

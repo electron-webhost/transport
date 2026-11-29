@@ -57,6 +57,10 @@ it("renders paired overhead, CIs, stand-alone escaped SVG and stress failures", 
   expect(markdown).toContain("Δ sampled allocations/op");
   expect(markdown).toContain("4 [4, 4] CV —");
   expect(markdown).toContain("FAIL | test bound");
+  expect(markdown).toContain("peak heapUsed MiB, sender / peer");
+  expect(markdown).toContain("process peak RSS MiB");
+  file.runs.at(-1)!.stress!.knownIssue = { reason: "Upstream cleanup", link: "docs/spec.md#known-limitations" };
+  expect(renderReport([{ name: "results.json", file }]).markdown).toContain("FAIL (known upstream issue)");
   expect(markdown).toContain("example hotspot");
   expect(markdown).toContain("![payload sweep](payload.svg)");
   expect(svg["payload.svg"]).toContain("a&lt;b.json");

@@ -104,9 +104,10 @@ export function renderReport(files: { name: string; file: ResultFile }[], profil
       "ACKs/payload B",
       "ELU sender / peer",
       "GC ms sender / peer",
-      "Peak heap MiB sender / peer",
+      "peak heapUsed MiB, sender / peer",
+      "process peak RSS MiB",
     ]),
-    "|---|---:|---:|---:|---:|---:|---|---|---|",
+    "|---|---:|---:|---:|---:|---:|---|---|---|---:|",
   ];
   const findings: string[] = [];
   const recommendations = new Set<string>();
@@ -204,6 +205,7 @@ export function renderReport(files: { name: string; file: ResultFile }[], profil
           side((m) => m.eventLoopUtilization),
           side((m) => m.gc.totalMs),
           side((m) => m.memory.peak.heapUsed / 1048576),
+          fmt(mid(g, (run) => run.sender.memory.peak.rss / 1048576)),
         ]),
       );
       if (r.variant === "package") {
@@ -352,8 +354,9 @@ export function renderReport(files: { name: string; file: ResultFile }[], profil
         stress.push(
           row([
             name + " / " + r.case + " #" + r.repeat,
-            r.stress.pass ? "PASS" : "FAIL",
-            r.stress.bounds,
+            (r.stress.pass ? "PASS" : "FAIL") + (r.stress.knownIssue ? " (known upstream issue)" : ""),
+            r.stress.bounds +
+              (r.stress.knownIssue ? " " + r.stress.knownIssue.reason + " " + r.stress.knownIssue.link : ""),
             JSON.stringify(r.stress.measurements),
           ]),
         );
@@ -373,6 +376,8 @@ export function renderReport(files: { name: string; file: ResultFile }[], profil
     ...summary,
     "",
     "## Resource and protocol costs",
+    "",
+    "RSS is sampled in the sender process; worker threads share that process. Heap values are per isolate.",
     "",
     ...breakdown,
     "",

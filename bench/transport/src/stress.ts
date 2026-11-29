@@ -9,7 +9,7 @@ import {
 import { type RunConfig, type LinkName } from "./config.ts";
 import { Histogram } from "./histogram.ts";
 import { setupLink, type LinkHandle } from "./links/index.ts";
-import { forceGc, snapshot } from "./metrics.ts";
+import { forceGc, snapshot, type ProcessMetrics } from "./metrics.ts";
 import { HEADER_BYTES } from "./protocol.ts";
 import { sleep } from "./scheduler.ts";
 import { findCase, type CaseSpec } from "./workload.ts";
@@ -24,6 +24,7 @@ export function firehoseLimits(payloadBytes: number, windowBytes: number, lowWat
   return { frames, queueBytes: frames * payloadBytes, bufferBytes: frames * wireBytes };
 }
 export const stressCases = {
+  "fetch-churn": ["worker", "fetch-json-4k-c8"],
   knee: ["worker", "fetch-json-4k"],
   channels: ["same-thread", "terminal"],
   bodies: ["worker", "fetch-stream-256k"],
@@ -36,6 +37,8 @@ export const stressCases = {
 } as const;
 export type StressName = keyof typeof stressCases;
 export const stressBounds: Record<StressName, string> = {
+  "fetch-churn":
+    "After 1 s warm-up: process RSS growth <= 384 MiB and heapUsed growth in each isolate <= 256 MiB, without forced GC.",
   channels:
     "Every additional channel opens within 2 s and closes. Stop at +96 MiB RSS, 10 s or cap, fail above +128 MiB.",
   storm: "One-byte frames all received, completion barrier within 2 s.",
@@ -57,8 +60,38 @@ export function isStressName(v: unknown): v is StressName {
 }
 export interface StressResult {
   pass: boolean;
+  knownIssue?: { reason: string; link: string };
   bounds: string;
   measurements: Record<string, number | string | boolean>;
+}
+export function churnResult(sender: ProcessMetrics, worker: ProcessMetrics, requests: number): StressResult {
+  if (
+    !requests ||
+    sender.memory.samples < 2 ||
+    worker.memory.samples < 2 ||
+    !sender.heapSizeLimit ||
+    !worker.heapSizeLimit
+  )
+    throw new Error("Incomplete fetch-churn samples");
+  const rssDelta = sender.memory.peak.rss - sender.memory.baseline.rss;
+  const senderHeapDelta = sender.memory.peak.heapUsed - sender.memory.baseline.heapUsed;
+  const workerHeapDelta = worker.memory.peak.heapUsed - worker.memory.baseline.heapUsed;
+  return {
+    pass: rssDelta <= 384 * MiB && Math.max(senderHeapDelta, workerHeapDelta) <= 256 * MiB,
+    bounds: stressBounds["fetch-churn"],
+    knownIssue: {
+      reason: "Undici can defer cleanup of native Request signal followers at high request rates.",
+      link: "https://github.com/electron-webhost/transport/blob/main/docs/spec.md#known-limitations",
+    },
+    measurements: {
+      requests,
+      rssDelta,
+      senderHeapDelta,
+      workerHeapDelta,
+      senderHeapSizeLimit: sender.heapSizeLimit,
+      workerHeapSizeLimit: worker.heapSizeLimit,
+    },
+  };
 }
 export function stressSpec(name: StressName, measureMs: number): { link: LinkName; caseSpec: CaseSpec } {
   const [link, source] = stressCases[name];

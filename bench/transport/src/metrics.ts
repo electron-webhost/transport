@@ -33,6 +33,7 @@ export interface CpuMetrics {
 }
 
 export interface ProcessMetrics {
+  heapSizeLimit?: number;
   wallMs: number;
   /**
    * The whole process: on the `worker` link the sender's and the peer's numbers are the same
@@ -119,6 +120,7 @@ export function startMetrics(intervalMs = 250, countAllocations = false): { stop
         if (last[key] > peak[key]) peak[key] = last[key];
       }
       return {
+        heapSizeLimit: getHeapStatistics().heap_size_limit,
         allocationSamples: finishAllocationCount?.(),
         wallMs: round(wallMs),
         cpu: cpuMetrics(cpu, wallMs),

@@ -8,7 +8,7 @@ import { startProfile } from "./profile.ts";
 import type { RunResult } from "./result.ts";
 import { sleep } from "./scheduler.ts";
 import { type StatsTree, statsWindow } from "./stats.ts";
-import { firehoseLimits, stressBounds, probe } from "./stress.ts";
+import { churnResult, firehoseLimits, stressBounds, probe } from "./stress.ts";
 
 // One run in a fresh process: `node src/run-one.ts <config json> <repeat>`; prints `RESULT {json}`.
 const config = expect(parseJson(process.argv[2] ?? "{}"), isRunConfig, "run config");
@@ -53,7 +53,7 @@ async function main(): Promise<RunResult> {
     return sender;
   };
   try {
-    if (config.stress && !["firehose", "relay-stall"].includes(config.caseSpec.name)) {
+    if (config.stress && !["fetch-churn", "firehose", "relay-stall"].includes(config.caseSpec.name)) {
       const sampling = startMetrics();
       const stress = await probe(config, link);
       return { ...base, stress, sender: sampling.stop() };
@@ -69,7 +69,14 @@ async function main(): Promise<RunResult> {
         },
       );
       const stats = collect({ client: fetch.transport, server: fetch.peer.transport });
-      return { ...base, fetch, sender: senderMetrics(), stats };
+      const measured = senderMetrics();
+      if (
+        config.stress &&
+        (fetch.requests.failed || fetch.goodput.bytes !== fetch.requests.completed * config.caseSpec.fetch.bytes)
+      )
+        throw new Error("fetch-churn did not complete the expected response bodies");
+      const stress = config.stress ? churnResult(measured, fetch.peer.metrics!, fetch.requests.completed) : undefined;
+      return { ...base, fetch, sender: measured, stats, stress };
     }
     if (!link.endpoint) throw new Error("the link has no stream endpoint");
     const endpoint = link.endpoint;

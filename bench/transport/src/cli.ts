@@ -228,7 +228,14 @@ function runOne(config: RunConfig, repeat: number): Promise<RunResult> {
 
 function summarize(r: RunResult): string {
   if (r.error) return `ERROR ${r.error.split("\n")[0]}`;
-  if (r.stress) return (r.stress.pass ? "PASS " : "FAIL ") + JSON.stringify(r.stress.measurements);
+  if (r.stress)
+    return (
+      (r.stress.pass ? "PASS " : "FAIL ") +
+      (r.stress.knownIssue
+        ? "[known upstream issue] " + r.stress.knownIssue.reason + " " + r.stress.knownIssue.link + " "
+        : "") +
+      JSON.stringify(r.stress.measurements)
+    );
   if (r.fetch) {
     const f = r.fetch;
     return `${f.requests.completed} req, ttfb p50 ${f.ttfbMs.p50Ms} p99 ${f.ttfbMs.p99Ms} ms, complete p50 ${f.completeMs.p50Ms} ms, ${mib(f.goodput.bytesPerSec)} MiB/s, thread cpu ${r.sender.threadCpu?.utilization ?? "-"}, process cpu ${r.sender.cpu.utilization}${f.cancel ? `, cancel p50 ${f.cancel.cancelToSettledMs.p50Ms} ms` : ""}`;
@@ -324,6 +331,10 @@ async function main(): Promise<void> {
               : args.options,
           wsReceiver: args.wsReceiver,
         };
+        if (args.stress && caseName === "fetch-churn") {
+          config.warmupMs = 1000;
+          config.measureMs = args.suite === "full" ? 60000 : 15000;
+        }
         if (args.stress && caseName === "worker-death")
           config.options = { ...config.options, portFetch: { maxConcurrentRequests: 32, ...config.options.portFetch } };
         const reason = supports(config);
@@ -384,7 +395,12 @@ async function main(): Promise<void> {
           bounds: stressBounds[expect(config.caseSpec.name, isStressName, "stress case")],
           measurements: { error: result.error?.split("\n")[0] ?? "missing result" },
         };
-      if (result.error || result.fetch?.requests.failed || result.stream?.closed || result.stress?.pass === false)
+      if (
+        result.error ||
+        result.fetch?.requests.failed ||
+        result.stream?.closed ||
+        (result.stress?.pass === false && !result.stress.knownIssue)
+      )
         process.exitCode = 1;
       if (!result.error && !result.stress) result.cost = cost(result);
       if (args.allocationCount && result.cost && !result.stream?.closed && !result.fetch?.requests.failed) {

@@ -60,7 +60,7 @@ jobs:
       - name: Stress bounds
         if: ${{ !cancelled() }}
         run: |
-          probes=knee,firehose,body-64m,worker-death,socket-death,relay-stall
+          probes=fetch-churn,knee,firehose,body-64m,worker-death,socket-death,relay-stall
           count=1
           if [[ "$SUITE" == "stress" ]]; then
             probes="${CASES:-$probes}"
