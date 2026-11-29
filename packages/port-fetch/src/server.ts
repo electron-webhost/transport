@@ -59,7 +59,7 @@ interface InFlight {
   /** Sends the response body, once there is one. */
   pump?: BodyPump;
   /** Flow control for the response body this side sends. */
-  window: FlowWindow;
+  window?: FlowWindow;
   cancelled: boolean;
 }
 
@@ -139,7 +139,7 @@ export function servePort(
     if (entry.cancelled) return;
     entry.cancelled = true;
     entry.pump?.cancel(reason);
-    entry.window.release();
+    entry.window?.release();
     entry.controller.abort(reason);
     entry.receiver?.error(reason);
     inFlight.delete(id);
@@ -152,7 +152,7 @@ export function servePort(
   const complete = (id: number, entry: InFlight) => {
     if (entry.cancelled) return;
     entry.cancelled = true;
-    entry.window.release();
+    entry.window?.release();
     entry.receiver?.finish();
     inFlight.delete(id);
   };
@@ -222,16 +222,17 @@ export function servePort(
     if (response.body?.locked) throw new ServeError("The response body is locked by another reader", "body-failed");
 
     // Attach to the body before the head goes out, so nothing can fail between the two.
-    entry.pump = response.body
-      ? new BodyPump(
-          response.body,
-          (chunk): PortMessage => ({ type: "response-chunk", id, chunk }),
-          (): PortMessage => ({ type: "response-end", id }),
-          send,
-          entry.window,
-          maxChunkBytes,
-        )
-      : undefined;
+    if (response.body) {
+      entry.window = new FlowWindow(windowBytes, counters);
+      entry.pump = new BodyPump(
+        response.body,
+        (chunk): PortMessage => ({ type: "response-chunk", id, chunk }),
+        (): PortMessage => ({ type: "response-end", id }),
+        send,
+        entry.window,
+        maxChunkBytes,
+      );
+    }
     post({
       type: "response",
       id,
@@ -264,7 +265,6 @@ export function servePort(
       controller: new AbortController(),
       hasBody: head.hasBody,
       bodyEnded: false,
-      window: new FlowWindow(windowBytes, counters),
       cancelled: false,
     };
     inFlight.set(id, entry);
@@ -308,7 +308,8 @@ export function servePort(
         entry.receiver?.end();
         return;
       case "ack":
-        entry.window.ack(message.bytes);
+        if (entry.window) entry.window.ack(message.bytes);
+        else if (message.bytes > 0) counters.acksClamped++;
         return;
       case "cancel":
         abort(id, entry, new DOMException(message.reason ?? "The client cancelled the request", "AbortError"));

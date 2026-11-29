@@ -71,12 +71,12 @@ interface Pending {
   /** Sends the request body, when there is one. */
   pump?: BodyPump;
   /** Flow control for the request body this side sends. */
-  window: FlowWindow;
+  window?: FlowWindow;
   /** Set once the request is over, by completion or failure; nothing changes after that. */
   finished: boolean;
   /** Set once the promise was resolved with a response. */
   settled: boolean;
-  timers: Map<TimeoutPhase, ReturnType<typeof setTimeout>>;
+  timers?: Map<TimeoutPhase, ReturnType<typeof setTimeout>>;
   detachSignal: () => void;
 }
 
@@ -133,10 +133,10 @@ export function createPortFetch(port: Port, options: PortFetchOptions = {}): Por
     entry.finished = true;
     // The response is done, so the server no longer reads the request body (an early reply, e.g. a 413).
     entry.pump?.cancel();
-    entry.window.release();
+    entry.window?.release();
     // What is queued can still be read, but the server is done with this body: no more acks.
     entry.receiver?.stopAcks();
-    for (const timer of entry.timers.values()) clearTimeout(timer);
+    if (entry.timers) for (const timer of entry.timers.values()) clearTimeout(timer);
     entry.detachSignal();
     pending.delete(id);
   };
@@ -177,19 +177,20 @@ export function createPortFetch(port: Port, options: PortFetchOptions = {}): Por
   const arm = (id: number, entry: Pending, phase: TimeoutPhase, ms: number | undefined) => {
     // A request that just ended (e.g. the chunk that re-arms `idle` overflowed it) keeps no timer.
     if (ms === undefined || entry.finished) return;
-    const previous = entry.timers.get(phase);
+    const timers = (entry.timers ??= new Map());
+    const previous = timers.get(phase);
     if (previous) clearTimeout(previous);
     const timeout = new PortFetchTimeoutError(ms, phase);
-    entry.timers.set(
+    timers.set(
       phase,
       setTimeout(() => cancel(id, entry, timeout, timeout), ms),
     );
   };
 
   const disarm = (entry: Pending, phase: TimeoutPhase) => {
-    const timer = entry.timers.get(phase);
+    const timer = entry.timers?.get(phase);
     if (timer) clearTimeout(timer);
-    entry.timers.delete(phase);
+    entry.timers?.delete(phase);
   };
 
   const onMessage = (message: PortMessage, entry: Pending) => {
@@ -200,22 +201,22 @@ export function createPortFetch(port: Port, options: PortFetchOptions = {}): Por
           protocolError(id, entry, "A second response head arrived for the request");
           return;
         }
-        const receiver = new BodyReceiver({
-          ack: (bytes) => post({ type: "ack", id, bytes }),
-          onCancel: (reason) => cancel(id, entry, reason, reason),
-          onOverflow: () =>
-            protocolError(id, entry, `The response body queued more than ${maxQueuedBytes} unread bytes`),
-          budget,
-          counters,
-          coalesce,
-        });
-        const headers = new Headers();
-        for (const [name, value] of message.headers) headers.append(name, value);
+        const receiver = message.hasBody
+          ? new BodyReceiver({
+              ack: (bytes) => post({ type: "ack", id, bytes }),
+              onCancel: (reason) => cancel(id, entry, reason, reason),
+              onOverflow: () =>
+                protocolError(id, entry, `The response body queued more than ${maxQueuedBytes} unread bytes`),
+              budget,
+              counters,
+              coalesce,
+            })
+          : undefined;
         // Built before any state changes: a status the Response constructor rejects fails the request.
-        const response = new Response(message.hasBody ? receiver.stream : null, {
+        const response = new Response(receiver?.stream ?? null, {
           status: message.status,
           statusText: message.statusText,
-          headers,
+          headers: message.headers,
         });
         const { resolve } = settle(entry);
         entry.receiver = receiver;
@@ -242,7 +243,8 @@ export function createPortFetch(port: Port, options: PortFetchOptions = {}): Por
         complete(id, entry);
         return;
       case "ack":
-        entry.window.ack(message.bytes);
+        if (entry.window) entry.window.ack(message.bytes);
+        else if (message.bytes > 0) counters.acksClamped++;
         return;
       case "error":
         fail(id, entry, new RemoteFetchError(message.message, { code: message.code, remoteName: message.name }));
@@ -305,10 +307,8 @@ export function createPortFetch(port: Port, options: PortFetchOptions = {}): Por
       const entry: Pending = {
         resolve,
         reject,
-        window: new FlowWindow(windowBytes, counters),
         finished: false,
         settled: false,
-        timers: new Map(),
         detachSignal: () => signal.removeEventListener("abort", onAbort),
       };
       pending.set(id, entry);
@@ -332,6 +332,7 @@ export function createPortFetch(port: Port, options: PortFetchOptions = {}): Por
       }
       if (hasBody && request.body) {
         try {
+          entry.window = new FlowWindow(windowBytes, counters);
           entry.pump = new BodyPump(
             request.body,
             (chunk): PortMessage => ({ type: "request-chunk", id, chunk }),
