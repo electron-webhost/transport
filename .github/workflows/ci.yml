@@ -45,3 +45,5 @@ jobs:
       - uses: pnpm/action-setup@v6
       - run: pnpm install --frozen-lockfile
       - run: pnpm test:pack
+      - name: Run port-fetch contract tests on Node 22
+        run: '"$PACK_SMOKE_NODE" node_modules/vitest/vitest.mjs run --project port-fetch'

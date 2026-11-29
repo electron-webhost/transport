@@ -122,11 +122,18 @@ describe("round trips", () => {
     const { fetch } = connect((request) =>
       request.method === "HEAD"
         ? new Response(null, { headers: { "x-len": "5" } })
-        : new Response(null, { status: 204 }),
+        : new Response(null, {
+            status: 204,
+            headers: [
+              ["Set-Cookie", "a=1"],
+              ["Set-Cookie", "b=2"],
+            ],
+          }),
     );
 
     const noContent = await fetch(new Request("http://transport.example/x", { method: "DELETE" }));
     expect([noContent.status, noContent.body]).toEqual([204, null]);
+    expect(noContent.headers.getSetCookie()).toEqual(["a=1", "b=2"]);
     const head = await fetch(new Request("http://transport.example/x", { method: "HEAD" }));
     expect([head.status, head.headers.get("x-len"), head.body]).toEqual([200, "5", null]);
   });
@@ -267,6 +274,62 @@ describe("cancellation", () => {
     await expect(pending).rejects.toMatchObject({ name: "AbortError" });
     await tick();
     expect(signal?.aborted).toBe(true);
+  });
+
+  it("propagates client cancellation to clones of clones and implicit Request forwarding", async () => {
+    let requests: Request[] = [];
+    const { fetch } = connect((request) => {
+      const clone = request.clone();
+      requests = [request, clone, clone.clone(), new Request(request)];
+      return new Promise((resolve) =>
+        request.signal.addEventListener("abort", () => resolve(new Response(null)), { once: true }),
+      );
+    });
+    const controller = new AbortController();
+    const pending = fetch(new Request("http://transport.example/", { signal: controller.signal }));
+    await expect.poll(() => requests.length).toBe(4);
+    controller.abort();
+    await expect(pending).rejects.toMatchObject({ name: "AbortError" });
+    await expect.poll(() => requests[0].signal.aborted).toBe(true);
+    for (const request of requests) {
+      expect(request).toBeInstanceOf(Request);
+      expect(request.signal.aborted).toBe(true);
+      expect(request.signal.reason).toBe(requests[0].signal.reason);
+    }
+  });
+
+  it("cancels an in-flight native fetch(request) without an explicit init.signal", async () => {
+    let forward!: (response: Promise<Response>) => void;
+    const forwarded = new Promise<Response>((resolve) => {
+      forward = resolve;
+    });
+    const { fetch, server } = connect((request) => {
+      forward(globalThis.fetch(request));
+      // Cancel synchronously, while Undici is fetching the data URL. No network or timing race.
+      server.close();
+      return new Response(null);
+    });
+    await Promise.all([
+      expect(forwarded).rejects.toThrow("The server closed"),
+      expect(fetch(new Request("data:text/plain,ok"))).rejects.toThrow("The server closed"),
+    ]);
+  });
+
+  it("keeps retained native requests and clones un-aborted after a successful response", async () => {
+    let events = 0;
+    let retained: Request[] = [];
+    const ctl = new AbortController();
+    const { fetch, server } = connect((request) => {
+      const clone = request.clone();
+      retained = [request, clone, clone.clone(), new Request(request)];
+      for (const r of retained) r.signal.addEventListener("abort", () => events++);
+      return new Response("done");
+    });
+    expect(await (await fetch(new Request("http://transport.example/", { signal: ctl.signal }))).text()).toBe("done");
+    ctl.abort();
+    server.close();
+    expect(events).toBe(0);
+    expect(retained.every((r) => !r.signal.aborted)).toBe(true);
   });
 
   it("times out both sides with timeoutMs (total)", async () => {

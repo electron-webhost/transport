@@ -10,9 +10,13 @@ Application code decides which peer receives a port, which URLs a handler may se
 
 Each request has an ID. Request and response headers travel as ordered pairs so repeated `Set-Cookie` fields survive. A response carries status, status text and a body indicator. The client receives its `Response` as soon as headers arrive. Upload and download chunks travel independently, with acknowledgements metered in bytes for each body.
 
-A sender stops reading upstream when outstanding bytes fill the window. The receiver returns credit as the body is consumed. Both ends can coalesce ACKs with a byte threshold and timer. Chunk data uses frame-sized `Uint8Array` buffers because structured cloning a subarray can copy its entire backing buffer. Post body frames to `MessagePortMain` with one argument. Electron can transfer a port during setup, but its transfer list does not accept body ArrayBuffers. Budget for copies.
+A sender stops reading upstream when outstanding bytes fill the window. The receiver returns credit as the body is consumed. Fetch ACKs are immediate by default. Both ends can coalesce ACKs with a byte threshold and timer. Chunk data uses frame-sized `Uint8Array` buffers because structured cloning a subarray can copy its entire backing buffer. Post body frames to `MessagePortMain` with one argument. Electron can transfer a port during setup, but its transfer list does not accept body ArrayBuffers. Budget for copies.
 
 Abort, body cancellation, timeout, early response, stream failure and port closure release the associated readers, credit, timers and request state. Cleanup is idempotent. A closed port rejects new work. Pass the handler's `request.signal` to downstream fetches. Bound the wait for headers separately from body inactivity and total duration so a long-lived response can continue streaming.
+
+### Known limitations
+
+On Node 26.13.1, constructing a native server-side `Request` with a parent signal registers Undici cleanup work that can accumulate at high request rates. In a 150 s worker test with eight concurrent 4 KiB requests, worker heapUsed peaked at 2,426 MiB and process RSS reached about 3.2 GiB. One 1.6 s stall coincided with removal of about 1.4 million signal followers. After two forced GCs separated by a yield, worker heapUsed fell to 88 MiB while RSS remained at 2,851 MiB. The server keeps native cancellation semantics for request clones and forwarding.
 
 ## Sockets and relay
 
