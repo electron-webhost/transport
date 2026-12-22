@@ -289,6 +289,21 @@ describe("server: frame and state validation", () => {
     expect(server.stats().activeRequests).toBe(0);
   });
 
+  it("still aborts the handler's signal after GC while the response is streaming", async () => {
+    let signal: AbortSignal | undefined;
+    const { fetch, server } = connect((request) => {
+      signal = request.signal;
+      return new Response(new ReadableStream());
+    });
+
+    const response = await fetch(new Request("http://transport.example/stream"));
+    gc();
+    await response.body!.cancel();
+    await until(() => server.stats().activeRequests === 0);
+
+    expect(signal?.aborted).toBe(true);
+  });
+
   it.each([
     // What the handler's pending `request.body` read ends with: it fails with the request if still waiting.
     ["a chunk for a request without a body", [{ hasBody: false }, "chunk"], "pending"],

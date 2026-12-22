@@ -50,6 +50,8 @@ export interface PortServer {
 
 interface InFlight {
   controller: AbortController;
+  /** Undici weakly references the dependent AbortController. Keep its Request alive through cancellation. */
+  request?: Request;
   /** Whether the head announced a body; chunks for a request without one break the protocol. */
   hasBody: boolean;
   /** Set once `request-end` arrived. */
@@ -141,6 +143,7 @@ export function servePort(
     entry.pump?.cancel(reason);
     entry.window?.release();
     entry.controller.abort(reason);
+    entry.request = undefined;
     entry.receiver?.error(reason);
     inFlight.delete(id);
   };
@@ -152,6 +155,7 @@ export function servePort(
   const complete = (id: number, entry: InFlight) => {
     if (entry.cancelled) return;
     entry.cancelled = true;
+    entry.request = undefined;
     entry.window?.release();
     entry.receiver?.finish();
     inFlight.delete(id);
@@ -199,7 +203,7 @@ export function servePort(
 
     const response = await attempt("fetch-failed", () => {
       const body = entry.receiver?.stream ?? null;
-      const request = new Request(head.url, {
+      entry.request = new Request(head.url, {
         method: head.method,
         headers: head.headers,
         body,
@@ -207,7 +211,7 @@ export function servePort(
         // A streamed body needs `duplex`; spread so the DOM lib's RequestInit type accepts it too.
         ...(body ? { duplex: "half" } : {}),
       });
-      return fetch(request);
+      return fetch(entry.request);
     });
     if (entry.cancelled) {
       await response.body?.cancel().catch(() => {});
