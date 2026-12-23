@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.1.2
 
 - Keep the server's `request.signal` aborting after garbage collection while a response is streaming.
 - Reject a request whose body was already used, and fail a response whose body was, instead of sending an empty body.
