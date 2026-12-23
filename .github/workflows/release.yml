@@ -5,11 +5,12 @@ on:
 
 permissions:
   contents: read
-  id-token: write
 
 jobs:
-  publish:
+  build:
     runs-on: ubuntu-latest
+    outputs:
+      exists: ${{ steps.published.outputs.exists }}
     steps:
       - uses: actions/checkout@v6
       - name: Verify release tag
@@ -46,13 +47,6 @@ jobs:
           if (exists) console.log(`${name}@${version} is already on npm; skipping publish.`);
           appendFileSync(process.env.GITHUB_OUTPUT, `exists=${exists}\n`);
           JS
-      - name: Ensure npm supports trusted publishing
-        if: steps.published.outputs.exists == 'false'
-        run: |
-          if ! node -e "const [a,b,c] = process.argv[1].split('.').map(Number); process.exit(a > 11 || (a === 11 && (b > 5 || (b === 5 && c >= 1))) ? 0 : 1)" "$(npm --version)"; then
-            npm install --global npm@11
-          fi
-          npm --version
       - if: steps.published.outputs.exists == 'false'
         run: pnpm install --frozen-lockfile
       - if: steps.published.outputs.exists == 'false'
@@ -63,7 +57,33 @@ jobs:
         run: |
           mkdir "$RUNNER_TEMP/release"
           pnpm pack --pack-destination "$RUNNER_TEMP/release"
-      - name: Publish the tarball with provenance
+      - uses: actions/upload-artifact@v4
         if: steps.published.outputs.exists == 'false'
-        working-directory: ${{ runner.temp }}/release
+        with:
+          name: release
+          path: ${{ runner.temp }}/release/*.tgz
+          if-no-files-found: error
+
+  # Only this job can mint an npm token; it runs no repository code or project dependency.
+  publish:
+    needs: build
+    if: needs.build.outputs.exists == 'false'
+    runs-on: ubuntu-latest
+    permissions:
+      id-token: write
+    steps:
+      - uses: actions/setup-node@v6
+        with:
+          node-version: "24"
+          package-manager-cache: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: release
+      - name: Ensure npm supports trusted publishing
+        run: |
+          if ! node -e "const [a,b,c] = process.argv[1].split('.').map(Number); process.exit(a > 11 || (a === 11 && (b > 5 || (b === 5 && c >= 1))) ? 0 : 1)" "$(npm --version)"; then
+            npm install --global npm@11
+          fi
+          npm --version
+      - name: Publish the tarball with provenance
         run: npm publish ./*.tgz --access public --provenance
