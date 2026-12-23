@@ -390,6 +390,25 @@ describe("ack coalescing", () => {
   });
 });
 
+describe("idle timeout", () => {
+  it("delivers a frame that arrived while the event loop was blocked before giving up", async () => {
+    const peer = await openRawPeer({ idleTimeoutMs: 100 });
+    // Timers run right after the immediates, before the port is read again.
+    await new Promise<void>((resolve) => {
+      setImmediate(() => {
+        peer.post({ t: "ping" });
+        const end = performance.now() + 150;
+        while (performance.now() < end);
+        resolve();
+      });
+    });
+    await tick(30);
+    expect(peer.socket.state).toBe("open");
+
+    expect((await closeInfo(peer.socket)).code).toBe(CLOSE_CODES.idleTimeout);
+  });
+});
+
 describe("port socket stats", () => {
   it("delivers a binary frame in a buffer sized to its view", async () => {
     const { a, b } = await portPair({ windowBytes: 2 });

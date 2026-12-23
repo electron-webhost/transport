@@ -53,6 +53,8 @@ left.close();
 
 `opened(socket): Promise<void>` resolves when the socket opens and rejects if it closes first. `everOpened` changes synchronously before open callbacks.
 
+An error thrown by a handler, or a rejected message handler, is discarded and the frame counts as consumed, so one listener cannot break the socket. Catch and report errors inside your handlers.
+
 Port peers send `open` with `t: "open"` and `v: PROTOCOL_VERSION` (1); omitted `v` means 1. `capabilities` supplies the optional `caps` field (a structured-cloneable plain object), exposed by the peer as a shallow-frozen `peerCapabilities`. Applications decide which operations to authorize.
 
 Port wire frames:
@@ -77,7 +79,7 @@ Unknown types are ignored. A malformed known frame, incompatible version, or dat
 | `idleTimeout`   | 4000 | 4000                          |
 | `overloaded`    | 4008 | 4008                          |
 
-`sendableCloseCode` passes through 1000 and 3000–4999, maps 1002/1009/1011 to 4002/4009/4011, and maps other transport codes (including 1006) to 4006. Port and relay `close()` reject codes outside integer 1000–4999 with `RangeError`. Close reasons truncate on character boundaries to 123 UTF-8 bytes. If WebSocket close throws, the adapter retries without a reason; if that throws too, it reports abnormal closure locally.
+`sendableCloseCode` passes through 1000 and 3000–4999, maps 1005 (closed without a code) to 1000 and 1002/1009/1011 to 4002/4009/4011, and maps other transport codes (including 1006) to 4006. Port and relay `close()` reject codes outside integer 1000–4999 with `RangeError`. Close reasons truncate on character boundaries to 123 UTF-8 bytes. If WebSocket close throws, the adapter retries without a reason; if that throws too, it reports abnormal closure locally.
 
 ## Backpressure
 

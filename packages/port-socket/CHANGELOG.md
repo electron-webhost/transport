@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+- Close the socket when Node 22's WebSocket fails to connect; it never emits `close`.
+- Report the underlying connection error in `onClose` when the WebSocket provides one.
+- Deliver frames that arrived while the event loop was blocked before applying `idleTimeoutMs`.
+- Relay a WebSocket close without a code (1005) as a normal close.
+
 ## 0.1.1
 
 - Published from GitHub Actions through npm trusted publishing, with provenance attestations.

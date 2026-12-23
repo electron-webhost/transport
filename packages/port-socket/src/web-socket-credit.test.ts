@@ -598,7 +598,7 @@ describe("WebSocket credit over a real socket", () => {
     "fails the handshake when a %s client offers it to a server that declines (no silent mismatch)",
     async (client) => {
       await expect(creditPair({ client, serverCredit: false })).rejects.toThrow(
-        /WebSocket error|socket (?:is )?closed|subprotocol/i,
+        /WebSocket error|socket (?:is )?closed|protocol/i,
       );
     },
   );

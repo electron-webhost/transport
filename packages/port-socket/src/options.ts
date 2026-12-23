@@ -35,3 +35,7 @@ export function snapshot<T extends { drainWaitMs?: number }>(stats: T): T {
 
 /** A monotonic clock in milliseconds (Node and browsers both have `performance`). */
 export const now = (): number => performance.now();
+
+/** Gives the event loop a turn: I/O (port messages, socket data) runs before the callback. */
+export const nextTurn: (callback: () => void) => void =
+  typeof setImmediate === "function" ? (callback) => setImmediate(callback) : (callback) => setTimeout(callback, 0);

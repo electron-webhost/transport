@@ -249,10 +249,11 @@ export function socketFromWebSocket(socket: WebSocketLike, options: FromWebSocke
 
 /**
  * `WebSocket.close()` only accepts 1000 and 3000–4999; codes a transport produced (1006, 1011) are
- * mapped to what can be sent so a close can be relayed onto a socket.
+ * mapped to what can be sent so a close can be relayed onto a socket. 1005 reports a peer that
+ * closed without a code, which is a normal close.
  */
 export function sendableCloseCode(code: number | undefined): number {
-  if (code === undefined) return CLOSE_CODES.normal;
+  if (code === undefined || code === 1005) return CLOSE_CODES.normal;
   if (code === CLOSE_CODES.normal || (code >= 3000 && code <= 4999)) return code;
   if (code === CLOSE_CODES.internalError) return 4011;
   if (code === CLOSE_CODES.messageTooBig) return 4009;
@@ -702,8 +703,12 @@ class WebSocketAdapter implements PortSocket {
   }
 
   readonly #onError = (event: unknown): void => {
-    // The matching `close` event follows and reports it.
-    this.#error = event instanceof Error ? event : new Error("WebSocket error");
+    // `ws` and Node put the cause in `event.error`, sometimes without a message; browsers give none.
+    const cause: unknown = typeof event === "object" && event !== null ? Reflect.get(event, "error") : undefined;
+    this.#error = cause instanceof Error && cause.message !== "" ? cause : new Error("WebSocket error");
+    // The matching `close` event follows and reports it, except on Node 22, whose WebSocket stays
+    // CONNECTING after a failed connection and never closes.
+    if (this.#socket.readyState === CONNECTING) this.#onClose({ code: CLOSE_CODES.abnormal, reason: "" });
   };
 
   readonly #onClose = (event: { code: number; reason: string; error?: unknown }): void => {

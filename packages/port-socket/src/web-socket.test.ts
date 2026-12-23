@@ -1,7 +1,8 @@
 // @vitest-environment node
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { WebSocket as WsSocket } from "ws";
 
-import { CLOSE_CODES, frameBytes } from "./socket.ts";
+import { CLOSE_CODES, frameBytes, type PortSocketCloseInfo } from "./socket.ts";
 import { socketFromWebSocket, sendableCloseCode, type FromWebSocketOptions, type WebSocketLike } from "./web-socket.ts";
 
 type Listener = (event: never) => void;
@@ -247,7 +248,40 @@ describe("WebSocket adapter stats", () => {
   });
 });
 
+describe("WebSocket adapter connection failure", () => {
+  it("closes on an error while connecting even if no close event follows (Node 22)", () => {
+    const ws = new FakeSocket();
+    ws.readyState = 0;
+    const socket = socketFromWebSocket(ws);
+    const closes: unknown[] = [];
+    socket.onClose((info) => closes.push(info));
+    const error = new Error("connect ECONNREFUSED");
+
+    ws.emit("error", { error });
+
+    expect(socket.state).toBe("closed");
+    expect(closes).toEqual([{ code: CLOSE_CODES.abnormal, reason: "", error }]);
+  });
+
+  it("reports a refused connection from a standard client", async () => {
+    const socket = socketFromWebSocket(new WebSocket("ws://127.0.0.1:1"));
+    const info = await new Promise<PortSocketCloseInfo>((resolve) => socket.onClose(resolve));
+    expect(info.code).toBe(CLOSE_CODES.abnormal);
+    expect(info.error).toBeInstanceOf(Error);
+  });
+
+  it("reports the cause of a refused connection from a ws client", async () => {
+    const socket = socketFromWebSocket(new WsSocket("ws://127.0.0.1:1"));
+    const info = await new Promise<PortSocketCloseInfo>((resolve) => socket.onClose(resolve));
+    expect(info).toMatchObject({ code: CLOSE_CODES.abnormal, error: { code: "ECONNREFUSED" } });
+  });
+});
+
 describe("sendableCloseCode", () => {
+  it("treats a close without a code (1005) as normal", () => {
+    expect(sendableCloseCode(1005)).toBe(CLOSE_CODES.normal);
+  });
+
   it("maps the protocol error code to 4002", () => {
     expect(sendableCloseCode(CLOSE_CODES.protocolError)).toBe(4002);
   });

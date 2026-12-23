@@ -1,7 +1,7 @@
 import type { MessagePort as NodeMessagePort } from "node:worker_threads";
 
 import { type FlowControlOptions, SendWindow } from "./flow-control.ts";
-import { checkInteger, checkMs, snapshot } from "./options.ts";
+import { checkInteger, checkMs, nextTurn, snapshot } from "./options.ts";
 import {
   type PortSocket,
   type PortSocketCloseInfo,
@@ -444,13 +444,22 @@ class PortSocketImpl implements MessagePortSocket {
   #armIdleTimer(): void {
     if (this.#idleTimeoutMs === undefined || this.state === "closed") return;
     clearTimeout(this.#idleTimer);
-    this.#idleTimer = setTimeout(() => {
-      const reason = `No frame for ${this.#idleTimeoutMs} ms`;
-      this.state = "closing";
-      this.#post({ t: "close", code: CLOSE_CODES.idleTimeout, reason });
-      this.#finish({ code: CLOSE_CODES.idleTimeout, reason, error: new Error(reason) });
+    const timer = setTimeout(() => {
+      // After a blocked event loop the timer can run before frames that arrived in time: deliver them first.
+      nextTurn(() => {
+        if (this.#idleTimer === timer) this.#idleTimedOut();
+      });
     }, this.#idleTimeoutMs);
-    unref(this.#idleTimer);
+    this.#idleTimer = timer;
+    unref(timer);
+  }
+
+  #idleTimedOut(): void {
+    if (this.state === "closed") return;
+    const reason = `No frame for ${this.#idleTimeoutMs} ms`;
+    this.state = "closing";
+    this.#post({ t: "close", code: CLOSE_CODES.idleTimeout, reason });
+    this.#finish({ code: CLOSE_CODES.idleTimeout, reason, error: new Error(reason) });
   }
 
   #finish(info: PortSocketCloseInfo): void {

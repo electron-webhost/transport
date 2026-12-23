@@ -1,4 +1,4 @@
-import { checkInteger, checkMs, now } from "./options.ts";
+import { checkInteger, checkMs, nextTurn, now } from "./options.ts";
 import {
   type PortSocket,
   type PortSocketCloseInfo,
@@ -242,10 +242,6 @@ interface QueuedFrame {
    */
   release: (drained?: Promise<void>) => void;
 }
-
-/** Gives the event loop a turn: I/O (port messages, socket data) runs before the callback. */
-const nextTurn: (callback: () => void) => void =
-  typeof setImmediate === "function" ? (callback) => setImmediate(callback) : (callback) => setTimeout(callback, 0);
 
 /** Forwarded slots at the front of the queue array past which it is compacted (see `#pump`). */
 const COMPACT_AFTER = 1024;
