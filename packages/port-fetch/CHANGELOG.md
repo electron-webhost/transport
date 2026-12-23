@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+- Keep the server's `request.signal` aborting after garbage collection while a response is streaming.
+- Reject a request whose body was already used, and fail a response whose body was, instead of sending an empty body.
+- Fail a body stream that yields anything but `Uint8Array` chunks instead of dropping them, and cancel the source when sending fails.
+- Pause `idleTimeoutMs` while received chunks are unread, so a slow reader does not time out a healthy response.
+- Add `fromEventTargetPort` for DOM ports.
+
 ## 0.1.1
 
 - Published from GitHub Actions through npm trusted publishing, with provenance attestations.

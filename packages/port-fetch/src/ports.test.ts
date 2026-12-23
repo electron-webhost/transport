@@ -1,7 +1,9 @@
+import { MessageChannel } from "node:worker_threads";
+
 import { describe, expect, it } from "vitest";
 
 import { createPortFetch } from "./client.ts";
-import { type ElectronPortLike, fromElectronPort } from "./ports.ts";
+import { type ElectronPortLike, type EventTargetPortLike, fromElectronPort, fromEventTargetPort } from "./ports.ts";
 import { servePort } from "./server.ts";
 
 type Listener = (event: { data: unknown }) => void;
@@ -64,6 +66,23 @@ function electronLikeChannel(): [FakeElectronPort, FakeElectronPort] {
   b.peer = a;
   return [a, b];
 }
+
+describe("fromEventTargetPort", () => {
+  it("serves a request over DOM-shaped ports and fails pending ones when the port closes", async () => {
+    // Node's ports implement the DOM shape too; only their type declarations differ.
+    // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- see above
+    const { port1, port2 } = new MessageChannel() as unknown as Record<"port1" | "port2", EventTargetPortLike>;
+    servePort(fromEventTargetPort(port2), (request) =>
+      request.url.endsWith("/slow") ? new Promise<Response>(() => {}) : new Response("hello"),
+    );
+    const fetch = createPortFetch(fromEventTargetPort(port1));
+
+    expect(await (await fetch(new Request("http://transport.example/page"))).text()).toBe("hello");
+    const pending = fetch(new Request("http://transport.example/slow"));
+    port2.close();
+    await expect(pending).rejects.toThrow("The port closed");
+  });
+});
 
 describe("fromElectronPort", () => {
   it("serves a request over Electron-shaped ports, starting them and unwrapping event.data", async () => {

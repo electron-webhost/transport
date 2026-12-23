@@ -52,7 +52,10 @@ export interface PortFetchOptions {
   ackCoalesce?: AckCoalesceOptions;
   /** How long the response status and headers may take to arrive. Default: none. */
   headersTimeoutMs?: number;
-  /** The longest gap allowed between two response body chunks. Default: none, so streams may idle. */
+  /**
+   * How long a reader that has caught up may wait for the next response body chunk. Unread chunks
+   * pause it: flow control may be what stops the server. Default: none, so streams may idle.
+   */
   idleTimeoutMs?: number;
   /** Upper bound for a whole request, headers to last body byte. Default: none. */
   timeoutMs?: number;
@@ -183,7 +186,11 @@ export function createPortFetch(port: Port, options: PortFetchOptions = {}): Por
     const timeout = new PortFetchTimeoutError(ms, phase);
     timers.set(
       phase,
-      setTimeout(() => cancel(id, entry, timeout, timeout), ms),
+      setTimeout(() => {
+        // With chunks still unread the reader is the slow side; `onDrained` re-arms the timer.
+        if (phase === "idle" && entry.receiver?.backlogged) return;
+        cancel(id, entry, timeout, timeout);
+      }, ms),
     );
   };
 
@@ -207,6 +214,7 @@ export function createPortFetch(port: Port, options: PortFetchOptions = {}): Por
               onCancel: (reason) => cancel(id, entry, reason, reason),
               onOverflow: () =>
                 protocolError(id, entry, `The response body queued more than ${maxQueuedBytes} unread bytes`),
+              onDrained: () => arm(id, entry, "idle", idleTimeoutMs),
               budget,
               counters,
               coalesce,
@@ -289,6 +297,8 @@ export function createPortFetch(port: Port, options: PortFetchOptions = {}): Por
     const { signal } = request;
     if (closed) return Promise.reject(new PortClosedError("The port is closed"));
     if (signal.aborted) return Promise.reject(signal.reason instanceof Error ? signal.reason : abortError());
+    // As native fetch does; a used body would otherwise go out empty.
+    if (request.bodyUsed) return Promise.reject(new TypeError("The request body has already been used"));
     if (pending.size >= maxConcurrentRequests) {
       counters.busyRejections++;
       return Promise.reject(new PortBusyError(maxConcurrentRequests));

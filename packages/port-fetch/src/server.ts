@@ -224,6 +224,7 @@ export function servePort(
       throw new ServeError(`The response status ${response.status} cannot be sent over the port`, "invalid-status");
     }
     if (response.body?.locked) throw new ServeError("The response body is locked by another reader", "body-failed");
+    if (response.bodyUsed) throw new ServeError("The response body has already been used", "body-failed");
 
     // Attach to the body before the head goes out, so nothing can fail between the two.
     if (response.body) {

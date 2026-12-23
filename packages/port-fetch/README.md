@@ -32,34 +32,15 @@ try {
 
 - `createPortFetch(port, options?)` returns a `PortFetchClient` (`(request: Request) => Promise<Response>`) resolving at response headers.
 - `servePort(port, handler, options?)` returns a `PortServer` and calls `handler` with each admitted `Request`, returning a `Response` or `Promise<Response>`.
-- `fetch.stats()` and `server.stats()` return snapshots. `server.close()` stops listening and fails in-flight requests with remote code `closed`. The owner closes the underlying ports.
+- `fetch.stats()` and `server.stats()` return snapshots. `server.close()` stops listening and fails in-flight requests with remote code `closed`. The owner closes the underlying ports: until then, a new fetch to a closed server gets no answer, and neither does a client created on a port that had already closed, so set `headersTimeoutMs` where that can happen.
 
-For a DOM port, wrap its event shape and preserve the unsubscribe functions:
-
-```ts
-import type { Port } from "@electron-webhost/port-fetch";
-
-function fromDomPort(port: MessagePort): Port {
-  return {
-    postMessage: (frame) => port.postMessage(frame),
-    onMessage(handler) {
-      const listener = (event: MessageEvent) => handler(event.data);
-      port.addEventListener("message", listener);
-      return () => port.removeEventListener("message", listener);
-    },
-    onClose(handler) {
-      port.addEventListener("close", handler);
-      return () => port.removeEventListener("close", handler);
-    },
-    start: () => port.start(),
-    close: () => port.close(),
-  };
-}
-```
+`fromNodePort` adapts Node `worker_threads` ports, `fromEventTargetPort` DOM ports (including Electron renderers), and `fromElectronPort` Electron main or utility ports.
 
 Adapters handle event shape and start semantics. Electron utility ports are transferred after `spawn`. The transport neither chooses application origins nor authenticates senders; host mapping and trust checks belong outside the package.
 
 ## Protocol and failure behavior
+
+As with native fetch, a request whose body was already used rejects with `TypeError`; send `request.clone()` to keep a body for a retry. Body streams must yield `Uint8Array` chunks; any other chunk fails the request.
 
 Each frame names its request by ID. The server checks the protocol version on the request head; a malformed request head with a usable ID gets a protocol error even without a live request for that ID. For other known frame types, a malformed or wrong-direction frame fails only the matching live request.
 
@@ -80,7 +61,7 @@ The sender copies each outgoing body chunk into a frame-sized `Uint8Array` becau
 All three client timeouts are off by default, accept a finite positive duration up to 2³¹ − 1 ms, and on expiry cancel the request and reject the fetch or error its response stream with `PortFetchTimeoutError`:
 
 - `headersTimeoutMs` (`phase: "headers"`): wait for response headers.
-- `idleTimeoutMs` (`phase: "idle"`): starts at headers for a response with a body; resets on each incoming body chunk.
+- `idleTimeoutMs` (`phase: "idle"`): longest wait for the next body chunk, from headers on. Unread chunks pause it, so a slow reader does not time out.
 - `timeoutMs` (`phase: "total"`): request through response completion on the wire.
 
 ### Errors

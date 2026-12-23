@@ -59,7 +59,8 @@ export class FlowWindow {
  * Sends `body` as chunk messages, each at most `chunkBytes` long and owning its bytes (a view of a
  * larger buffer would make the port clone the whole buffer per chunk), waiting for acks as the
  * window fills. `done` resolves with `true` once the end message was sent and `false` once
- * `cancel()` stopped it; it rejects when the source fails or posting throws. `cancel()` works at
+ * `cancel()` stopped it; it rejects when the source fails, yields anything but a `Uint8Array`, or
+ * posting throws, with the source cancelled. `cancel()` works at
  * any moment, a pending `read()` included: it cancels the source, releases the window and the
  * reader's lock.
  */
@@ -108,6 +109,7 @@ export class BodyPump {
           post(end());
           return true;
         }
+        if (!(value instanceof Uint8Array)) throw new TypeError("A body stream chunk must be a Uint8Array");
         for (let offset = 0; offset < value.byteLength; offset += this.#chunkBytes) {
           const length = Math.min(this.#chunkBytes, value.byteLength - offset);
           const chunk = new Uint8Array(length);
@@ -117,6 +119,9 @@ export class BodyPump {
           post(send(chunk));
         }
       }
+    } catch (err) {
+      this.cancel(err); // A chunk or a post failed, not only the source: let the source free its resources.
+      throw err;
     } finally {
       if (!this.#cancelled) this.#releaseLock();
     }
@@ -289,6 +294,8 @@ export interface BodyReceiverOptions {
    * caller fails the request.
    */
   onOverflow: () => void;
+  /** The consumer took the last queued chunk: from here on it waits for the sender. */
+  onDrained?: () => void;
   budget: ReceiveBudget;
   counters: Counters;
   /** Coalesce acks through the connection's timer; without it each consumed chunk is acked at once. */
@@ -331,6 +338,7 @@ export class BodyReceiver {
             this.#queuedBytes -= chunk.byteLength;
             options.budget.remove(chunk.byteLength, this.#share);
             this.#deliver(chunk);
+            if (!this.backlogged) options.onDrained?.();
           } else if (this.#ended) this.#close();
           else this.#waiting = true;
         },
@@ -343,6 +351,11 @@ export class BodyReceiver {
       // Only pull when a read is pending, so acks track consumption.
       { highWaterMark: 0 },
     );
+  }
+
+  /** Whether received chunks are waiting for the consumer. */
+  get backlogged(): boolean {
+    return this.#queue.length > 0;
   }
 
   push(chunk: Uint8Array): void {

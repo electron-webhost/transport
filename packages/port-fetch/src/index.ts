@@ -9,7 +9,14 @@ export {
   type TimeoutPhase,
 } from "./errors.ts";
 export type { AckCoalesceOptions } from "./options.ts";
-export { type ElectronPortLike, fromElectronPort, fromNodePort, type Port } from "./ports.ts";
+export {
+  type ElectronPortLike,
+  type EventTargetPortLike,
+  fromElectronPort,
+  fromEventTargetPort,
+  fromNodePort,
+  type Port,
+} from "./ports.ts";
 export {
   DEFAULT_MAX_CONCURRENT_REQUESTS,
   DEFAULT_MAX_QUEUED_BYTES,

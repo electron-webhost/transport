@@ -4,8 +4,8 @@ import type { PortMessage } from "./protocol.ts";
 
 /**
  * The little this package needs from a message port, so one adapter per runtime suffices. Node's
- * `MessagePort` (`node:worker_threads`) is below; Electron's `MessagePortMain` differs only in that
- * its `message` event wraps the data (`event.data`) and that it must be started explicitly.
+ * `MessagePort` (`node:worker_threads`), the DOM's and Electron's `MessagePortMain` are below; the
+ * last two wrap the data of a `message` event (`event.data`) and must be started explicitly.
  */
 export interface Port {
   postMessage(message: PortMessage): void;
@@ -29,6 +29,36 @@ export function fromNodePort(port: MessagePort): Port {
     onClose(handler) {
       port.on("close", handler);
       return () => port.off("close", handler);
+    },
+    start: () => port.start(),
+    close: () => port.close(),
+  };
+}
+
+/** What `fromEventTargetPort()` needs of a DOM `MessagePort` (also the shape Electron's renderer sees). */
+export interface EventTargetPortLike {
+  postMessage(message: unknown): void;
+  addEventListener(type: "message", listener: (event: { data: unknown }) => void): void;
+  addEventListener(type: "close", listener: () => void): void;
+  removeEventListener(type: "message", listener: (event: { data: unknown }) => void): void;
+  removeEventListener(type: "close", listener: () => void): void;
+  start(): void;
+  close(): void;
+}
+
+/** A `Port` over a DOM `MessagePort`. */
+export function fromEventTargetPort(port: EventTargetPortLike): Port {
+  return {
+    // oxlint-disable-next-line unicorn/require-post-message-target-origin -- a message port, not a window
+    postMessage: (message) => port.postMessage(message),
+    onMessage(handler) {
+      const listener = (event: { data: unknown }) => handler(event.data);
+      port.addEventListener("message", listener);
+      return () => port.removeEventListener("message", listener);
+    },
+    onClose(handler) {
+      port.addEventListener("close", handler);
+      return () => port.removeEventListener("close", handler);
     },
     start: () => port.start(),
     close: () => port.close(),

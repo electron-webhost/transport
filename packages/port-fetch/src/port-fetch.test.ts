@@ -603,6 +603,65 @@ describe("review regressions", () => {
     expect(signal?.aborted).toBe(true);
   });
 
+  it("idleTimeoutMs leaves a slow reader alone, and still ends a stall once it caught up", async () => {
+    let sent = 0;
+    const source = new ReadableStream<Uint8Array>({
+      // Eight chunks fill two windows, then the source stalls.
+      pull: (controller) => (sent++ < 8 ? controller.enqueue(new Uint8Array(4)) : new Promise<void>(() => {})),
+    });
+    const { fetch } = connect(() => new Response(source), { idleTimeoutMs: 100, serverWindowBytes: 16 });
+
+    const response = await fetch(new Request("http://transport.example/slow-reader"));
+    const reader = response.body!.getReader();
+    await reader.read();
+    await tick(250);
+    for (let i = 1; i < 8; i++) expect((await reader.read()).value).toHaveLength(4);
+
+    await expect(reader.read()).rejects.toMatchObject({ name: "TimeoutError", phase: "idle" });
+  });
+
+  it("rejects a request whose body was already used, sending nothing", async () => {
+    const { fetch, clientPort } = connect(async (request) => new Response(await request.text()));
+    const request = new Request("http://transport.example/retry", { method: "POST", body: "payload" });
+    expect(await (await fetch(request)).text()).toBe("payload");
+    const sent = clientPort.sent.length;
+
+    await expect(fetch(request)).rejects.toBeInstanceOf(TypeError);
+    expect(clientPort.sent).toHaveLength(sent);
+  });
+
+  it("reports a response whose body was already used", async () => {
+    const { fetch } = connect(async () => {
+      const response = new Response(new Uint8Array(4));
+      const reader = response.body!.getReader();
+      await reader.read();
+      reader.releaseLock();
+      return response;
+    });
+    await expect(fetch(new Request("http://transport.example/used"))).rejects.toMatchObject({ code: "body-failed" });
+  });
+
+  it.each([
+    ["a string", "hello"],
+    ["an ArrayBuffer", new ArrayBuffer(4)],
+  ])("fails a body stream that yields %s and cancels its source", async (_name, chunk) => {
+    let cancelled = false;
+    const source = new ReadableStream<unknown>({
+      start: (controller) => controller.enqueue(chunk),
+      cancel: () => {
+        cancelled = true;
+      },
+    });
+    // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- deliberately the wrong chunk type
+    const { fetch } = connect(() => new Response(source as ReadableStream<Uint8Array<ArrayBuffer>>));
+
+    const response = await fetch(new Request("http://transport.example/not-bytes"));
+
+    await expect(response.text()).rejects.toMatchObject({ code: "body-failed" });
+    expect(cancelled).toBe(true);
+    expect(source.locked).toBe(false);
+  });
+
   it("reports Response.error() (status 0) as a failure instead of hanging", async () => {
     const { fetch } = connect(() => Response.error());
 
