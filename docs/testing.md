@@ -20,6 +20,8 @@ SOAK_SEED=listener-check SOAK_DURATION=1s SOAK_FAULT=listener pnpm test:soak --p
 
 The second command should exit nonzero with a listener-count diff. In PowerShell, set each variable with `$env:SOAK_SEED = 'nightly-42'` and clear it after the run. CI runs each package on Linux, macOS and Windows weekly and on manual dispatch. The default duration is 30 minutes per matrix job, and each job uploads its JSON report.
 
+The soak runs real transports, so the OS decides how events interleave. `packages/port-socket/src/simulation.test.ts` covers the interleavings themselves: sockets and relay over fake transports, with every delivery, timer, handler and close ordered by one seed that replays exactly. `pnpm test` runs a fixed set of seeds and the weekly workflow explores fresh ones.
+
 ## Schedule and operation mix
 
 The controller seeds Mulberry32 from SHA-256 of the seed and project name. It draws a whole wave (lane count, links, operations, payloads and intended interruptions) before opening its lanes. Each wave starts its operations concurrently and joins them before admitting the next wave. Resource and outcome checkpoints follow every eight waves and the final wave. The operation budget is fixed by duration, so a slow host finishes the same inputs. The JSON load summary contains a SHA-256 digest of the planned waves for replay comparison. Completion order and OS scheduling may vary.

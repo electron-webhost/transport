@@ -47,3 +47,16 @@ jobs:
           name: soak-${{ matrix.package }}-${{ matrix.os }}
           path: ${{ env.SOAK_REPORT }}
           if-no-files-found: warn
+
+  simulation:
+    timeout-minutes: 30
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+      - uses: pnpm/action-setup@v6
+      - uses: actions/setup-node@v6
+        with:
+          node-version: "24"
+      - run: pnpm install --frozen-lockfile
+      - name: Explore fresh schedules
+        run: SIM_SEED=$(date +%s) SIM_RUNS=300000 pnpm exec vitest run --project port-socket simulation
