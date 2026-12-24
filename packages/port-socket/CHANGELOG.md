@@ -3,6 +3,7 @@
 ## Unreleased
 
 - Require Node 24 or newer.
+- Close a credit-mode WebSocket with 4008 when its peer sends past the byte limit without awaiting `whenDrained()`. A pausable socket (`ws`) used to stop reading instead, which also blocked acknowledgements and could hang both ends for good.
 
 ## 0.1.2
 

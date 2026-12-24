@@ -1084,28 +1084,20 @@ describe("WebSocket: pending message count bound", () => {
     expect(socket.stats().overloadCloses).toBe(1);
   });
 
-  it("fails a credit-mode socket paused for bytes once the count is reached too", () => {
+  it("fails a pausable socket in credit mode at the byte limit too", () => {
     const ws = new FakeSocket();
     ws.closesLater = true;
     const pause = vi.fn<() => void>();
-    const resume = vi.fn<() => void>();
-    Object.assign(ws, { pause, resume });
-    const socket = socketFromWebSocket(ws, {
-      maxPendingBytes: 2,
-      maxPendingFrames: 3,
-      credit: { windowBytes: 1 },
-    });
+    Object.assign(ws, { pause, resume: vi.fn<() => void>() });
+    const socket = socketFromWebSocket(ws, { maxPendingBytes: 2, credit: { windowBytes: 1 } });
     socket.onMessage(() => new Promise<void>(() => {}));
     ws.peerOpen(1024);
-    // A peer ignoring its 1-byte credit: 2 bytes were pending ahead of "c", so the socket pauses.
+    // A peer ignoring its 1-byte credit: 2 bytes were pending ahead of "c".
     ws.receive("ab");
-    ws.receive("c");
-    expect(pause).toHaveBeenCalledOnce();
     expect(ws.closeRequest).toBeUndefined();
-    // Read before the pause took effect: the third pending message fails the socket.
-    ws.receive("");
+    ws.receive("c");
+    expect(pause).not.toHaveBeenCalled();
     expect(ws.closeRequest?.code).toBe(4008);
-    expect(resume).toHaveBeenCalledOnce();
     expect(socket.stats().overloadCloses).toBe(1);
   });
 

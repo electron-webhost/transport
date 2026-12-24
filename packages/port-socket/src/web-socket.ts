@@ -109,9 +109,7 @@ export interface FromWebSocketOptions {
    * Received messages whose `onMessage` handlers have not settled yet. Once this many are pending
    * (the count reaches the limit), a plain-mode socket that can pause (`ws`) stops reading and
    * resumes once both counts are at or below half their limit, and any other socket is closed with
-   * `CLOSE_CODES.overloaded`. In credit mode reaching it always closes with
-   * `CLOSE_CODES.overloaded`, pausable socket or not: pausing would also stop the peer's
-   * acknowledgements, and a handler waiting for its own `whenDrained()` would hang the socket.
+   * `CLOSE_CODES.overloaded`.
    * Bytes alone cannot bound this: an empty message counts 0 bytes everywhere, on the wire and in
    * credit, yet each pending one costs memory. Credit does not raise it (credit counts bytes), so a
    * peer within its credit can reach it with messages averaging under `windowBytes /
@@ -229,9 +227,8 @@ function parseControl(text: string): CreditControl | undefined {
  * `CLOSE_CODES.protocolError` and an `error`, and nothing received after it is delivered.
  *
  * Receiving, both modes: a handler that returns a promise keeps the frame "pending" until it
- * settles; at `maxPendingBytes` (or `maxPendingFrames` messages) a socket that can pause (`ws`)
- * stops reading until the consumer catches up (except at the message count in credit mode, which
- * always closes), and a socket that cannot (the standard `WebSocket`) is closed with
+ * settles; at `maxPendingBytes` (or `maxPendingFrames` messages) a plain-mode socket that can pause
+ * (`ws`) stops reading until the consumer catches up, and any other is closed with
  * `CLOSE_CODES.overloaded`, since the alternative is unbounded memory. Servers keep connections
  * alive with protocol-level pings, so no heartbeat is added here.
  */
@@ -642,16 +639,10 @@ class WebSocketAdapter implements PortSocket {
     this.#pendingBytes += bytes;
     this.#pendingFrames++;
     void Promise.allSettled(pending).then(() => this.#settled(bytes));
+    if (this.#paused) return;
     // The message count has no credit to respect (credit counts bytes, and an empty message 0), so
-    // it is checked the same way in both modes, including the message just received. In credit mode
-    // reaching it closes the adapter even on a pausable WebSocket: pausing also
-    // blocks the peer's acknowledgements, so a handler that waits for its own `whenDrained()`
-    // would never settle and the socket would never resume (a hang with no close and no error).
+    // it is checked the same way in both modes, including the message just received.
     const overFrames = this.#pendingFrames >= this.#maxPendingFrames;
-    if (this.#paused) {
-      if (this.#creditMode && overFrames) this.#overloaded(this.#framesBehind());
-      return;
-    }
     // Credit mode: a sender within its credit sends only while it has less than our window
     // unacknowledged (what is pending here is part of that), and the message it then sends may be
     // of any size. So what was pending ahead of this message is checked, against the larger of
@@ -666,19 +657,19 @@ class WebSocketAdapter implements PortSocket {
       this.#droppingIncoming = true;
       return;
     }
-    if (this.#socket.pause && this.#socket.resume && !(this.#creditMode && overFrames)) {
+    // Credit mode never pauses: that would also block the peer's acknowledgements, so a handler that
+    // waits for a drain (a relay's does) might never settle and the socket never resume.
+    if (this.#socket.pause && this.#socket.resume && !this.#creditMode) {
       this.#paused = true;
       this.#socket.pause();
     } else {
       this.#overloaded(
-        overBytes ? `Receiver fell ${this.#pendingBytes} bytes behind, more than ${limit}` : this.#framesBehind(),
+        overBytes
+          ? `Receiver fell ${this.#pendingBytes} bytes behind, more than ${limit}`
+          : `Receiver fell ${this.#pendingFrames} messages behind (maxPendingFrames ${this.#maxPendingFrames})`,
       );
     }
   };
-
-  #framesBehind(): string {
-    return `Receiver fell ${this.#pendingFrames} messages behind (maxPendingFrames ${this.#maxPendingFrames})`;
-  }
 
   /** The overload close: a local failure (4008 with an `error`), counted once. */
   #overloaded(reason: string): void {
