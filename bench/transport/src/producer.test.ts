@@ -53,13 +53,16 @@ describe("runProducer goodput", () => {
     // The window is the configured length on the peer's clock, and its rate uses that length.
     expect(goodput.measureMs).toBeGreaterThanOrEqual(99);
     expect(goodput.measureMs).toBeLessThan(150);
-    expect(goodput.bytesPerSec).toBe(Math.round((goodput.bytes / goodput.measureMs) * 1000));
+    // Rates come from unrounded times and the reported times are rounded, so allow 1 B/s.
+    const goodputRate = (goodput.bytes / goodput.measureMs) * 1000;
+    expect(Math.abs(goodput.bytesPerSec - goodputRate)).toBeLessThanOrEqual(1);
     // A 30 ms one-way delay leaves frames in flight when the window closes; they are drained, not counted.
     expect(drain.inFlightAtEnd.messages).toBeGreaterThan(0);
     expect(goodput.messages + drain.inFlightAtEnd.messages).toBe(drain.messages);
     expect(drain.messages).toBe(result.stream?.sent);
     expect(drain.drainMs).toBeGreaterThanOrEqual(25);
-    expect(drain.bytesPerSec).toBe(Math.round((drain.bytes / (drain.submissionMs + drain.drainMs)) * 1000));
+    const drainRate = (drain.bytes / (drain.submissionMs + drain.drainMs)) * 1000;
+    expect(Math.abs(drain.bytesPerSec - drainRate)).toBeLessThanOrEqual(1);
     expect(result.peer.metrics?.wallMs).toBeGreaterThanOrEqual(99);
   });
 });
