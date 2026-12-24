@@ -44,7 +44,7 @@ As with native fetch, a request whose body was already used rejects with `TypeEr
 
 Each frame names its request by ID. The server checks the protocol version on the request head; a malformed request head with a usable ID gets a protocol error even without a live request for that ID. For other known frame types, a malformed or wrong-direction frame fails only the matching live request.
 
-Read every response body to its end or cancel it. An abandoned body that is still arriving keeps its request slot and the server's work alive, and enough of them fail new fetches with `PortBusyError`:
+Read every response body to its end or cancel it, which ends the request at once. A body dropped unfinished is cancelled too, but only once it is garbage-collected, at no predictable time; until then it keeps its request slot and the server's work alive, and enough of them fail new fetches with `PortBusyError`:
 
 ```ts
 const response = await fetch(request);
@@ -96,7 +96,7 @@ Both sides accept these positive safe-integer limits:
 | `maxConcurrentRequests` | 256           | In-flight requests per connection through completion or failure (no waiting queue). |
 | `maxQueuedBytes`        | 8 MiB         | Unread incoming body bytes per connection; a single body above it fails.            |
 
-Completed responses release their request slots. Above `maxQueuedBytes`, backlogged bodies withhold ACKs and the client refuses new fetches with budget `"unread"`. Reading or cancelling returns those bytes immediately; where available, `FinalizationRegistry` also reclaims abandoned completed bodies. With cooperative senders, client backlog is bounded by `maxQueuedBytes + maxConcurrentRequests × peer windowBytes`. The server discards unread upload data when its response completes.
+Completed responses release their request slots. Above `maxQueuedBytes`, backlogged bodies withhold ACKs and the client refuses new fetches with budget `"unread"`. Reading or cancelling returns those bytes immediately; dropped bodies return theirs once garbage-collected. With cooperative senders, client backlog is bounded by `maxQueuedBytes + maxConcurrentRequests × peer windowBytes`. The server discards unread upload data when its response completes.
 
 ### Wire frames and stats
 

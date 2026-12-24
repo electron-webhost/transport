@@ -6,7 +6,7 @@ import {
   RemoteFetchError,
   type TimeoutPhase,
 } from "./errors.ts";
-import { AckCoalescer, BodyPump, BodyReceiver, FlowWindow, ReceiveBudget } from "./flow.ts";
+import { AckCoalescer, BodyPump, BodyReceiver, type BodyRef, FlowWindow, ReceiveBudget } from "./flow.ts";
 import {
   ackCoalesce as parseAckCoalesce,
   type AckCoalesceOptions,
@@ -69,8 +69,8 @@ export type PortFetchClient = PortFetch & { stats(): PortStats };
 interface Pending {
   resolve: (response: Response) => void;
   reject: (err: unknown) => void;
-  /** Set once the response head arrived; body messages go here. */
-  receiver?: BodyReceiver;
+  /** Set once the head of a response with a body arrived; body messages go here. */
+  body?: BodyRef;
   /** Sends the request body, when there is one. */
   pump?: BodyPump;
   /** Flow control for the request body this side sends. */
@@ -86,7 +86,8 @@ interface Pending {
 /**
  * A `fetch` that sends each request over `port` to a `servePort()` on the other side and streams
  * the response back. The returned `Response` resolves as soon as its status and headers arrive;
- * cancelling its body, or aborting the request's `signal`, tells the server to abort the request.
+ * cancelling its body, or aborting the request's `signal`, tells the server to abort the request. So
+ * does dropping a body unfinished, but only once it is garbage-collected.
  *
  * Every way a request can end (completion, cancel, abort, a timeout, the port closing, the server
  * failing, the request body failing, the server breaking the protocol) goes through one termination path that stops the request
@@ -138,7 +139,7 @@ export function createPortFetch(port: Port, options: PortFetchOptions = {}): Por
     entry.pump?.cancel();
     entry.window?.release();
     // What is queued can still be read, but the server is done with this body: no more acks.
-    entry.receiver?.stopAcks();
+    entry.body?.get()?.stopAcks();
     if (entry.timers) for (const timer of entry.timers.values()) clearTimeout(timer);
     entry.detachSignal();
     pending.delete(id);
@@ -148,7 +149,7 @@ export function createPortFetch(port: Port, options: PortFetchOptions = {}): Por
   const fail = (id: number, entry: Pending, err: unknown) => {
     if (entry.finished) return;
     complete(id, entry);
-    if (entry.settled) entry.receiver?.error(err);
+    if (entry.settled) entry.body?.get()?.error(err);
     else settle(entry).reject(err);
   };
 
@@ -188,7 +189,7 @@ export function createPortFetch(port: Port, options: PortFetchOptions = {}): Por
       phase,
       setTimeout(() => {
         // With chunks still unread the reader is the slow side; `onDrained` re-arms the timer.
-        if (phase === "idle" && entry.receiver?.backlogged) return;
+        if (phase === "idle" && entry.body?.get()?.backlogged) return;
         cancel(id, entry, timeout, timeout);
       }, ms),
     );
@@ -215,6 +216,10 @@ export function createPortFetch(port: Port, options: PortFetchOptions = {}): Por
               onOverflow: () =>
                 protocolError(id, entry, `The response body queued more than ${maxQueuedBytes} unread bytes`),
               onDrained: () => arm(id, entry, "idle", idleTimeoutMs),
+              onCollected: () => {
+                const err = abortError("The response body was dropped before it was read to its end");
+                cancel(id, entry, err, err);
+              },
               budget,
               counters,
               coalesce,
@@ -227,7 +232,7 @@ export function createPortFetch(port: Port, options: PortFetchOptions = {}): Por
           headers: message.headers,
         });
         const { resolve } = settle(entry);
-        entry.receiver = receiver;
+        if (receiver) entry.body = receiver.ref;
         disarm(entry, "headers");
         if (message.hasBody) arm(id, entry, "idle", idleTimeoutMs);
         else complete(id, entry);
@@ -235,19 +240,19 @@ export function createPortFetch(port: Port, options: PortFetchOptions = {}): Por
         return;
       }
       case "response-chunk":
-        if (!entry.receiver) {
+        if (!entry.body) {
           protocolError(id, entry, "A response body chunk arrived before the response head");
           return;
         }
-        entry.receiver.push(message.chunk);
+        entry.body.get()?.push(message.chunk);
         arm(id, entry, "idle", idleTimeoutMs);
         return;
       case "response-end":
-        if (!entry.receiver) {
+        if (!entry.body) {
           protocolError(id, entry, "The response body ended before the response head");
           return;
         }
-        entry.receiver.end();
+        entry.body.get()?.end();
         complete(id, entry);
         return;
       case "ack":
@@ -374,6 +379,6 @@ function headerPairs(headers: Headers): HeaderPairs {
   return [...headers];
 }
 
-function abortError(): Error {
-  return new DOMException("The operation was aborted", "AbortError");
+function abortError(message = "The operation was aborted"): Error {
+  return new DOMException(message, "AbortError");
 }

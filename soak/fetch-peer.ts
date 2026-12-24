@@ -205,7 +205,7 @@ export function fetchPeer(raw: MessagePort, coalesce: boolean) {
       let body;
       if (
         p.get("cut") === "body" ||
-        ["idle", "total", "abort-body", "cancel", "throw-body", "error-body"].includes(kind ?? "")
+        ["idle", "total", "abort-body", "cancel", "drop", "throw-body", "error-body"].includes(kind ?? "")
       ) {
         // Let a slow cut lane fill its own window. Keep the source live until the physical close.
         const prefix = p.get("cut") === "body" && kind === "slow" ? windowBytes / size : 1;

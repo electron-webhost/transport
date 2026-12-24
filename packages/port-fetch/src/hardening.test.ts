@@ -382,6 +382,15 @@ async function finished(fetch: PortFetchClient, path: string): Promise<Response>
   return response;
 }
 
+async function readAll(reader: ReadableStreamDefaultReader<Uint8Array>, pause = 0): Promise<number> {
+  let total = 0;
+  for (let chunk = await reader.read(); !chunk.done; chunk = await reader.read()) {
+    total += chunk.value.byteLength;
+    if (pause) await tick(pause);
+  }
+  return total;
+}
+
 describe("connection budgets", () => {
   it("rejects a fetch beyond maxConcurrentRequests at once with PortBusyError", async () => {
     const releases: (() => void)[] = [];
@@ -571,6 +580,103 @@ describe("connection budgets", () => {
       expect(fetch.stats().busyRejections).toBe(0);
       await a.body!.cancel();
       await b.body!.cancel();
+    });
+  });
+
+  describe("unfinished responses", () => {
+    const url = "http://transport.example/";
+    const options = { server: { windowBytes: 1024, maxChunkBytes: 256 } };
+    const size = 8192;
+    const big = () => new Response(new Uint8Array(size));
+
+    /** Answers every request with `respond()` and counts the aborted ones. */
+    function answer(respond: () => Response, clientOptions: PortFetchOptions = {}) {
+      const signals: AbortSignal[] = [];
+      const { fetch } = connect(
+        (request) => {
+          signals.push(request.signal);
+          return respond();
+        },
+        { ...options, ...clientOptions },
+      );
+      return { fetch, aborted: () => signals.filter((signal) => signal.aborted).length };
+    }
+
+    it.each([
+      ["a full window", big],
+      ["less than a window", () => new Response(new ReadableStream({ start: (c) => c.enqueue(new Uint8Array(8)) }))],
+      ["nothing yet", () => new Response(new ReadableStream())],
+    ])("are cancelled once dropped unread and garbage-collected, holding %s", async (_name, respond) => {
+      const { fetch, aborted } = answer(respond, { maxConcurrentRequests: 1 });
+      await fetch(new Request(url)).then(noop);
+      await expect(fetch(new Request(url))).rejects.toMatchObject({ budget: "requests" });
+
+      expect(await collectUntil(() => aborted() === 1)).toBe(true);
+      expect(fetch.stats()).toMatchObject({ activeRequests: 0, queuedBytes: 0 });
+      await fetch(new Request(url)).then((response) => response.body!.cancel());
+    });
+
+    it("are cancelled once dropped half-read, even with their acks held back by the budget", async () => {
+      const { fetch, aborted } = answer(big, { maxQueuedBytes: 1024 });
+      const readOne = async () => {
+        const reader = (await fetch(new Request(url))).body!.getReader();
+        await until(() => fetch.stats().queuedBytes >= 1024);
+        await reader.read();
+      };
+      await Promise.all([readOne(), readOne()]);
+      expect(fetch.stats().acksWithheld).toBeGreaterThan(0);
+
+      expect(await collectUntil(() => aborted() === 2)).toBe(true);
+      expect(fetch.stats()).toMatchObject({ activeRequests: 0, queuedBytes: 0 });
+    });
+
+    it.each<[string, (response: Response) => { getReader(): ReadableStreamDefaultReader<Uint8Array> }]>([
+      ["its body", ({ body }) => body!],
+      [
+        "its reader",
+        ({ body }) => {
+          const reader = body!.getReader();
+          return { getReader: () => reader };
+        },
+      ],
+      [
+        "a clone",
+        (response) => {
+          // Kept whole: the Undici of Node 22 itself cancels a body once its cloned Response is collected.
+          const clone = response.clone();
+          return { getReader: () => clone.body!.getReader() };
+        },
+      ],
+      ["a tee branch", ({ body }) => body!.tee()[1]],
+      ["a piped stream", ({ body }) => body!.pipeThrough(new TransformStream<Uint8Array, Uint8Array>())],
+    ])("stay readable through %s alone", async (_name, keep) => {
+      const { fetch, aborted } = answer(big);
+      const kept = await fetch(new Request(url)).then(keep);
+
+      expect(await collectUntil(() => aborted() > 0, 10)).toBe(false);
+      expect(await readAll(kept.getReader())).toBe(size);
+    });
+
+    it("stay alive for a consumer that is between two reads", async () => {
+      const { fetch, aborted } = answer(big);
+      let done = false;
+      const total = fetch(new Request(url))
+        .then((response) => readAll(response.body!.getReader(), 2))
+        .finally(() => (done = true));
+
+      await collectUntil(() => done);
+      expect(await total).toBe(size);
+      expect(aborted()).toBe(0);
+    });
+
+    it("stay alive for a read that waits for data, with only its promise kept", async () => {
+      const source = manualStream();
+      const { fetch, aborted } = answer(() => new Response(source.stream));
+      const { read } = await fetch(new Request(url)).then((response) => ({ read: response.body!.getReader().read() }));
+
+      expect(await collectUntil(() => aborted() > 0, 10)).toBe(false);
+      source.write("late");
+      expect(new TextDecoder().decode((await read).value)).toBe("late");
     });
   });
 

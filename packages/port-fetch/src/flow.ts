@@ -137,12 +137,42 @@ export class BodyPump {
 }
 
 /**
- * The unread bytes one ended body still holds: `ReceiveBudget.ended()` hands it out, and the body's
- * reads and drops count it down. It is also the held value (and unregister token) of the budget's
- * `FinalizationRegistry` entry for that body, so it must never reference the body.
+ * What one received body still holds: its unread bytes, and what to do if it is garbage-collected.
+ * It is the held value (and unregister token) of the body's `FinalizationRegistry` entry, so
+ * neither it nor `onCollected` may reference the body.
  */
-export interface EndedShare {
+interface BodyShare {
   bytes: number;
+  /** Its sender's end arrived. */
+  ended: boolean;
+  readonly onCollected: (() => void) | undefined;
+}
+
+/**
+ * How the connection refers to a body it receives without keeping an abandoned one alive. The
+ * consumer's `Response`, stream or reader keeps the body alive; only while a `read()` waits for
+ * data may nothing but its promise be left, so the reference is strong for that time.
+ */
+export class BodyRef {
+  readonly #weak: WeakRef<BodyReceiver> | undefined;
+  #strong: BodyReceiver | undefined;
+
+  constructor(receiver: BodyReceiver) {
+    if (typeof WeakRef === "function") this.#weak = new WeakRef(receiver);
+    else this.#strong = receiver;
+  }
+
+  get(): BodyReceiver | undefined {
+    return this.#strong ?? this.#weak?.deref();
+  }
+
+  hold(receiver: BodyReceiver): void {
+    this.#strong = receiver;
+  }
+
+  release(): void {
+    if (this.#weak) this.#strong = undefined;
+  }
 }
 
 /**
@@ -154,19 +184,23 @@ export interface EndedShare {
  *
  * `endedBytes` is the part of the total that belongs to bodies whose sender already sent its end:
  * no ack can hold those back, so the client refuses new requests while it exceeds `maxBytes`.
- * Reads and cancels give them back at once. A body dropped unread gives them back when it is
- * garbage-collected: each ended body with bytes still queued is registered with a
- * `FinalizationRegistry` (where one exists), keyed on its `BodyReceiver`, which holds the queue and
- * which the stream's source (so any reader, stream or `Response` of it) keeps alive. Nothing else
- * depends on when, or whether, that finalizer runs.
+ *
+ * Reads and cancels give bytes back at once. A body dropped unfinished gives them back, and runs
+ * its `onCollected`, when it is garbage-collected: each body is registered with a
+ * `FinalizationRegistry` (where one exists) until it is over, keyed on its `BodyReceiver`, which
+ * holds the queue and which the stream's source (so any reader, stream or `Response` of it) keeps
+ * alive. This is a safety net: nothing else depends on when, or whether, that finalizer runs.
  */
 export class ReceiveBudget {
   readonly maxBytes: number;
   readonly #counters: Counters;
-  readonly #held = new Set<BodyReceiver>();
+  readonly #held = new Set<BodyRef>();
   readonly #collected =
     typeof FinalizationRegistry === "function"
-      ? new FinalizationRegistry<EndedShare>((share) => this.#release(share.bytes, share))
+      ? new FinalizationRegistry<BodyShare>((share) => {
+          this.remove(share.bytes, share);
+          share.onCollected?.();
+        })
       : undefined;
   #endedBytes = 0;
 
@@ -175,7 +209,20 @@ export class ReceiveBudget {
     this.#counters = counters;
   }
 
-  add(bytes: number): void {
+  /** Starts accounting for `receiver`, until `close()` or its garbage collection. */
+  open(receiver: BodyReceiver, onCollected: (() => void) | undefined): BodyShare {
+    const share: BodyShare = { bytes: 0, ended: false, onCollected };
+    this.#collected?.register(receiver, share, share);
+    return share;
+  }
+
+  /** The body of `share` is over, with nothing left to give back. */
+  close(share: BodyShare): void {
+    this.#collected?.unregister(share);
+  }
+
+  add(bytes: number, share: BodyShare): void {
+    share.bytes += bytes;
     const queued = (this.#counters.queuedBytes += bytes);
     if (queued > this.#counters.peakQueuedBytes) this.#counters.peakQueuedBytes = queued;
   }
@@ -185,56 +232,40 @@ export class ReceiveBudget {
     return this.#endedBytes;
   }
 
-  /**
-   * `receiver` got its end with `bytes` still queued: they count as `endedBytes` too, until
-   * they are removed through the returned share or `receiver` is garbage-collected.
-   */
-  ended(receiver: BodyReceiver, bytes: number): EndedShare | undefined {
-    if (bytes === 0) return undefined;
-    this.#endedBytes += bytes;
-    const share = { bytes };
-    this.#collected?.register(receiver, share, share);
-    return share;
+  /** The end of the body of `share` arrived: what it still has queued counts as `endedBytes` too. */
+  ended(share: BodyShare): void {
+    share.ended = true;
+    this.#endedBytes += share.bytes;
   }
 
-  /** `bytes` were read or dropped; `share` is their body's, once it has ended. */
-  remove(bytes: number, share?: EndedShare): void {
+  /** `bytes` of the body of `share` were read or dropped. */
+  remove(bytes: number, share: BodyShare): void {
     if (bytes === 0) return;
-    this.#release(bytes, share);
-  }
-
-  #release(bytes: number, share: EndedShare | undefined): void {
-    if (share) {
-      // A finalizer runs at most once and only for a share still registered, but stay exact.
-      bytes = Math.min(bytes, share.bytes);
-      if (bytes === 0) return;
-      share.bytes -= bytes;
-      this.#endedBytes -= bytes;
-      if (share.bytes === 0) this.#collected?.unregister(share);
-    }
+    share.bytes -= bytes;
+    if (share.ended) this.#endedBytes -= bytes;
     this.#counters.queuedBytes -= bytes;
     if (this.#held.size > 0 && this.#counters.queuedBytes <= this.maxBytes) {
       const held = [...this.#held];
       this.#held.clear();
-      for (const receiver of held) receiver.flushAcks();
+      for (const ref of held) ref.get()?.flushAcks();
     }
   }
 
   /** Whether `receiver`, with `backlog` bytes of its own queued, must hold back its ack for now. */
   holds(receiver: BodyReceiver, backlog: number): boolean {
     if (backlog === 0 || this.#counters.queuedBytes <= this.maxBytes) {
-      this.#held.delete(receiver);
+      this.#held.delete(receiver.ref);
       return false;
     }
-    if (!this.#held.has(receiver)) {
-      this.#held.add(receiver);
+    if (!this.#held.has(receiver.ref)) {
+      this.#held.add(receiver.ref);
       this.#counters.acksWithheld++;
     }
     return true;
   }
 
   forget(receiver: BodyReceiver): void {
-    this.#held.delete(receiver);
+    this.#held.delete(receiver.ref);
   }
 }
 
@@ -296,6 +327,8 @@ export interface BodyReceiverOptions {
   onOverflow: () => void;
   /** The consumer took the last queued chunk: from here on it waits for the sender. */
   onDrained?: () => void;
+  /** The body was garbage-collected, so nobody can read it any more. Must not reference the body. */
+  onCollected?: () => void;
   budget: ReceiveBudget;
   counters: Counters;
   /** Coalesce acks through the connection's timer; without it each consumed chunk is acked at once. */
@@ -312,12 +345,13 @@ export interface BodyReceiverOptions {
  */
 export class BodyReceiver {
   readonly stream: ReadableStream<Uint8Array>;
+  /** For whoever feeds this body and must not keep it alive once its consumer is gone. */
+  readonly ref: BodyRef;
   #controller!: ReadableStreamDefaultController<Uint8Array>;
   #queue: Uint8Array[] = [];
   #queuedBytes = 0;
   #ended = false;
-  /** This body's share of `endedBytes`, once it ended with bytes queued. */
-  #share: EndedShare | undefined;
+  readonly #share: BodyShare;
   #waiting = false;
   #done = false;
   #acksStopped = false;
@@ -327,6 +361,8 @@ export class BodyReceiver {
 
   constructor(options: BodyReceiverOptions) {
     this.#options = options;
+    this.ref = new BodyRef(this);
+    this.#share = options.budget.open(this, options.onCollected);
     this.stream = new ReadableStream<Uint8Array>(
       {
         start: (controller) => {
@@ -340,11 +376,13 @@ export class BodyReceiver {
             this.#deliver(chunk);
             if (!this.backlogged) options.onDrained?.();
           } else if (this.#ended) this.#close();
-          else this.#waiting = true;
+          else {
+            this.#waiting = true;
+            this.ref.hold(this);
+          }
         },
         cancel: (reason) => {
-          this.#done = true;
-          this.#drop();
+          this.#finalize();
           options.onCancel(reason);
         },
       },
@@ -362,6 +400,7 @@ export class BodyReceiver {
     if (this.#done || this.#ended) return;
     if (this.#waiting) {
       this.#waiting = false;
+      this.ref.release();
       this.#deliver(chunk);
       return;
     }
@@ -371,7 +410,7 @@ export class BodyReceiver {
     }
     this.#queue.push(chunk);
     this.#queuedBytes += chunk.byteLength;
-    this.#options.budget.add(chunk.byteLength);
+    this.#options.budget.add(chunk.byteLength, this.#share);
   }
 
   /**
@@ -381,7 +420,7 @@ export class BodyReceiver {
     if (this.#ended || this.#done) return;
     this.stopAcks();
     this.#ended = true;
-    this.#share = this.#options.budget.ended(this, this.#queuedBytes);
+    this.#options.budget.ended(this.#share);
     if (this.#waiting && this.#queue.length === 0) this.#close();
   }
 
@@ -399,8 +438,7 @@ export class BodyReceiver {
 
   error(err: unknown): void {
     if (this.#done) return;
-    this.#done = true;
-    this.#drop();
+    this.#finalize();
     this.#controller.error(err);
   }
 
@@ -454,8 +492,16 @@ export class BodyReceiver {
 
   #close(): void {
     if (this.#done) return;
-    this.#done = true;
     this.#waiting = false;
+    this.#finalize();
     this.#controller.close();
+  }
+
+  /** The stream is about to settle: nothing arrives, is read or needs reclaiming after this. */
+  #finalize(): void {
+    this.#done = true;
+    this.#drop();
+    this.ref.release();
+    this.#options.budget.close(this.#share);
   }
 }

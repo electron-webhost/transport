@@ -35,6 +35,7 @@ Ordinary waves can reuse a pair across wave boundaries. On a seeded disconnect, 
 | GET, streaming POST, slow read, SSE stream                            | 25, 17, 10, 6    |
 | Four simultaneous requests plus one over budget                       | 8                |
 | Abort before headers, mid-body, after completion, reader cancellation | 4, 5, 4, 5       |
+| Response dropped mid-body, ended by garbage collection                | 2                |
 | Handler throws, response pull throws, response stream errors          | 3, 3, 2          |
 | Headers, idle and total timeout, disconnect while serving             | 2, 2, 2, 2       |
 

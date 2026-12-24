@@ -14,7 +14,7 @@ Each request has an ID. Request and response headers travel as ordered pairs so 
 
 A sender waits for credit before posting each chunk and may hold one source chunk while waiting. The receiver returns credit as the body is consumed. Fetch ACKs are immediate by default; either end can coalesce ACKs with a byte threshold and timer. Chunk data uses frame-sized `Uint8Array` buffers because structured cloning a subarray can copy its entire backing buffer. Post body frames to `MessagePortMain` with one argument: Electron transfers ports at setup, but its transfer list excludes body ArrayBuffers. Budget for copies.
 
-Abort, body cancellation, timeout, early response, stream failure, and port closure release readers, credit, timers, and request state. Cleanup is idempotent, and closed ports reject new work. Pass `request.signal` to downstream fetches. Bound header wait separately from body inactivity and total duration so long-lived responses can stream.
+Abort, body cancellation, timeout, early response, stream failure, and port closure release readers, credit, timers, and request state. Cleanup is idempotent, and closed ports reject new work. A response body dropped unfinished is cancelled when it is garbage-collected; applications read or cancel every body rather than rely on that. Pass `request.signal` to downstream fetches. Bound header wait separately from body inactivity and total duration so long-lived responses can stream.
 
 ### Known limitations
 

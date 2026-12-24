@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Cancel a response whose body was dropped unfinished once it is garbage-collected. It used to keep its request slot, up to a window of unread bytes and the server's work until the port closed. Read or cancel every body to free them at once.
+
 ## 0.1.2
 
 - Keep the server's `request.signal` aborting after garbage collection while a response is streaming.

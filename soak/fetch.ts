@@ -34,6 +34,7 @@ export const weights = {
   "abort-body": 5,
   "abort-done": 4,
   cancel: 5,
+  drop: 2,
   throw: 3,
   "throw-body": 3,
   "error-body": 2,
@@ -47,6 +48,7 @@ const warm = [
   ["get", "post"],
   ["slow", "abort-body", "sse", "abort-head"],
   ["throw", "throw-body", "error-body", "cancel"],
+  ["drop", "drop", "get"],
   ["get", "post", "slow", "abort-done", "busy"],
   ["headers", "get"],
   ["idle", "get"],
@@ -194,9 +196,11 @@ export function workload(host: Host, draw: Draw): Workload<FetchOp> {
           if (seq === 0) await cutReady();
         }
       }
-      if (["abort-body", "cancel", "idle", "total"].includes(kind)) {
+      if (["abort-body", "cancel", "drop", "idle", "total"].includes(kind)) {
         const reader = response.body.getReader();
         equal("first chunk before interruption", (await reader.read()).value?.length, size);
+        // Nothing outlives this call: only garbage collection can end the request.
+        if (kind === "drop") return;
         if (kind === "cancel") {
           await reader.cancel("consumer");
           return;
@@ -277,7 +281,18 @@ export function workload(host: Host, draw: Draw): Workload<FetchOp> {
     if (op.cut || ["abort-head", "abort-body", "cancel", "headers", "idle", "total"].includes(kind)) {
       await until("handler request.signal.aborted for " + token, () => call("aborted", token), true);
     }
+    if (kind === "drop") {
+      await until(
+        "dropped body cancelled for " + token,
+        () => {
+          globalThis.gc?.();
+          return call("aborted", token);
+        },
+        true,
+      );
+    }
     if (kind === "abort-done") equal("completed handler not cancelled", await call("aborted", token), false);
+    if (kind === "drop") return "consumer-drop";
     return kind === "cancel" ? "consumer-cancel" : outcome;
   }
   return {
