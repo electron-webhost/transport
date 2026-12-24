@@ -706,9 +706,7 @@ class WebSocketAdapter implements PortSocket {
     // `ws` and Node put the cause in `event.error`, sometimes without a message; browsers give none.
     const cause: unknown = typeof event === "object" && event !== null ? Reflect.get(event, "error") : undefined;
     this.#error = cause instanceof Error && cause.message !== "" ? cause : new Error("WebSocket error");
-    // The matching `close` event follows and reports it, except on Node 22, whose WebSocket stays
-    // CONNECTING after a failed connection and never closes.
-    if (this.#socket.readyState === CONNECTING) this.#onClose({ code: CLOSE_CODES.abnormal, reason: "" });
+    // The matching `close` event follows and reports it.
   };
 
   readonly #onClose = (event: { code: number; reason: string; error?: unknown }): void => {

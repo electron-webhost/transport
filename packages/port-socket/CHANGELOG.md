@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Require Node 24 or newer.
+
 ## 0.1.2
 
 - Close the socket when Node 22's WebSocket fails to connect; it never emits `close`.

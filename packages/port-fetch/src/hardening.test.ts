@@ -642,7 +642,7 @@ describe("connection budgets", () => {
       [
         "a clone",
         (response) => {
-          // Kept whole: the Undici of Node 22 itself cancels a body once its cloned Response is collected.
+          // Kept whole: Undici in early Node 24 itself cancels a body once its cloned Response is collected.
           const clone = response.clone();
           return { getReader: () => clone.body!.getReader() };
         },

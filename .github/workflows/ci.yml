@@ -34,7 +34,7 @@ jobs:
       - uses: actions/checkout@v6
       - uses: actions/setup-node@v6
         with:
-          node-version: "22"
+          node-version: "24.0.0"
           package-manager-cache: false
       - name: Select the consumer runtime
         run: echo "PACK_SMOKE_NODE=$(command -v node)" >> "$GITHUB_ENV"
@@ -45,5 +45,5 @@ jobs:
       - uses: pnpm/action-setup@v6
       - run: pnpm install --frozen-lockfile
       - run: pnpm test:pack
-      - name: Run contract tests on Node 22
+      - name: Run contract tests on the minimum Node
         run: '"$PACK_SMOKE_NODE" node_modules/vitest/vitest.mjs run --project port-fetch --project port-socket'

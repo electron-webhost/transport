@@ -8,7 +8,7 @@ Multiplex Fetch requests and stream bodies with per-body windows over a message 
 npm install @electron-webhost/port-fetch
 ```
 
-The package is ESM-only, ships TypeScript declarations, and has no runtime dependencies or Electron peer dependency. Node 22 is the supported minimum. For TypeScript consumers, include Node declarations (`@types/node`) for the `worker_threads` adapter.
+The package is ESM-only, ships TypeScript declarations, and has no runtime dependencies or Electron peer dependency. Node 24 is the supported minimum. For TypeScript consumers, include Node declarations (`@types/node`) for the `worker_threads` adapter.
 
 ## Serve and fetch
 

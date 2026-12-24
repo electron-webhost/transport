@@ -249,24 +249,11 @@ describe("WebSocket adapter stats", () => {
 });
 
 describe("WebSocket adapter connection failure", () => {
-  it("closes on an error while connecting even if no close event follows (Node 22)", () => {
-    const ws = new FakeSocket();
-    ws.readyState = 0;
-    const socket = socketFromWebSocket(ws);
-    const closes: unknown[] = [];
-    socket.onClose((info) => closes.push(info));
-    const error = new Error("connect ECONNREFUSED");
-
-    ws.emit("error", { error });
-
-    expect(socket.state).toBe("closed");
-    expect(closes).toEqual([{ code: CLOSE_CODES.abnormal, reason: "", error }]);
-  });
-
   it("reports a refused connection from a standard client", async () => {
     const socket = socketFromWebSocket(new WebSocket("ws://127.0.0.1:1"));
     const info = await new Promise<PortSocketCloseInfo>((resolve) => socket.onClose(resolve));
-    expect(info.code).toBe(CLOSE_CODES.abnormal);
+    // The code is the runtime's: 1006, but 1002 on Node 24.0.
+    expect(socket.state).toBe("closed");
     expect(info.error).toBeInstanceOf(Error);
   });
 

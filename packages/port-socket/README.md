@@ -8,7 +8,7 @@ Send ordered text and binary messages over Node `worker_threads` ports, DOM `Mes
 npm install @electron-webhost/port-socket
 ```
 
-The package is ESM-only, ships TypeScript declarations, and has no runtime dependencies or Electron peer dependency. Node 22 is the supported minimum and provides a global WebSocket client. For TypeScript consumers, include Node declarations (`@types/node`) for the `worker_threads` adapter.
+The package is ESM-only, ships TypeScript declarations, and has no runtime dependencies or Electron peer dependency. Node 24 is the supported minimum and provides a global WebSocket client. For TypeScript consumers, include Node declarations (`@types/node`) for the `worker_threads` adapter.
 
 ## API
 

@@ -7,7 +7,7 @@ Two transport packages that work without Electron across Node `worker_threads`, 
 | [@electron-webhost/port-fetch](packages/port-fetch/README.md)   | Multiplexed Fetch requests over a message port: resolve at headers and stream each body with its own window. |
 | [@electron-webhost/port-socket](packages/port-socket/README.md) | Ordered text and binary messages over a port or WebSocket (`PortSocket`), and backpressured socket relays.   |
 
-Both packages are ESM-only, ship TypeScript declarations, have zero runtime dependencies and no Electron peer dependency, and require Node 22 or newer. The [transport contract](docs/spec.md) defines cancellation, flow control, and relay closure.
+Both packages are ESM-only, ship TypeScript declarations, have zero runtime dependencies and no Electron peer dependency, and require Node 24 or newer. The [transport contract](docs/spec.md) defines cancellation, flow control, and relay closure.
 
 ## Main process to utility process with port-fetch
 
