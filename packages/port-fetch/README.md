@@ -44,6 +44,16 @@ As with native fetch, a request whose body was already used rejects with `TypeEr
 
 Each frame names its request by ID. The server checks the protocol version on the request head; a malformed request head with a usable ID gets a protocol error even without a live request for that ID. For other known frame types, a malformed or wrong-direction frame fails only the matching live request.
 
+Read every response body to its end or cancel it. An abandoned body that is still arriving keeps its request slot and the server's work alive, and enough of them fail new fetches with `PortBusyError`:
+
+```ts
+const response = await fetch(request);
+if (!response.ok) {
+  await response.body?.cancel();
+  throw new Error(`HTTP ${response.status}`);
+}
+```
+
 Aborting the client's request or cancelling a live response body signals the server. Pass `request.signal` to downstream work. A response that completes during upload stops the upload. Closing the physical port fails live requests and prevents new fetches.
 
 ## Flow control
@@ -61,7 +71,7 @@ The sender copies each outgoing body chunk into a frame-sized `Uint8Array` becau
 All three client timeouts are off by default, accept a finite positive duration up to 2³¹ − 1 ms, and on expiry cancel the request and reject the fetch or error its response stream with `PortFetchTimeoutError`:
 
 - `headersTimeoutMs` (`phase: "headers"`): wait for response headers.
-- `idleTimeoutMs` (`phase: "idle"`): longest wait for the next body chunk, from headers on. Unread chunks pause it, so a slow reader does not time out.
+- `idleTimeoutMs` (`phase: "idle"`): longest wait for the next body chunk, from headers on. Unread chunks pause it, so a slow reader does not time out, and it does not clean up a body nobody reads.
 - `timeoutMs` (`phase: "total"`): request through response completion on the wire.
 
 ### Errors
